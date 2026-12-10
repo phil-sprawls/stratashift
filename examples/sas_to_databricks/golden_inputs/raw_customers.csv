@@ -1,0 +1,8 @@
+customer_id,customer_name,region_code,signup_date,credit_limit,days_past_due,updated_at
+ c-001 ,  Alice Vance  ,ne ,2024-01-15,10000,0,2026-06-20
+C-001,Alice Vance Old,NE,2024-01-15,5000,15,2026-01-10
+C_002,Bob Mercer,MW,2025-10-01,5000,45,2026-06-25
+C003,Cara Lin,SO,2022-06-10,20000,.,2026-06-28
+c-004,Devon Patel,WE,2025-12-05,4000,102,2026-06-29
+C-005,Elena Rossi,NE,2023-06-30,15000,20,2026-06-22
+C-006,Frank Cho,WE,2021-03-12,8000,0,2026-06-18

@@ -1,0 +1,310 @@
+"""Zero-dependency JSON-RPC 2.0 stdio MCP Server for Claude Code (Opus 5.5).
+
+Allows Claude Code (or any MCP-compatible enterprise agent) to invoke
+StrataShift's deterministic migration, discovery, Excel-bridge, Spark SQL
+parity, and SHA-256 verification engines directly as native tools.
+
+Launch via:
+    stratashift mcp-serve
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from stratashift import __version__
+from stratashift.parity.engine import ParityEngine, load_parity_waivers
+from stratashift.parity.loaders import load_dataset
+from stratashift.parity.spark_parity import generate_spark_parity_sql
+from stratashift.plugins import DAGWavePlanner, registry
+from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
+from stratashift.plugins.sas_log_analyzer import analyze_sas_log, extract_mprint_code
+from stratashift.state import StateStore
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "stratashift_discover",
+        "description": (
+            "Discover legacy SAS workflows (.sas, .egp, companion .log), detect semantic hazards, "
+            "catalog Excel/network-drive I/O, classify Tier A/B/C migration dispositions, and build parallel DAG waves."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_dir": {"type": "string", "description": "Directory containing legacy SAS files."},
+                "project_name": {"type": "string", "default": "enterprise-migration"},
+                "source_platform": {"type": "string", "default": "sas"},
+                "target_platform": {"type": "string", "default": "databricks"},
+            },
+            "required": ["source_dir"],
+        },
+    },
+    {
+        "name": "stratashift_analyze_sas_log",
+        "description": (
+            "Analyze a historical SAS .log file for latent semantic anomalies (implicit char->num coercion, "
+            "repeat-BY MERGE warnings, string truncation) and optionally extract MPRINT expanded runtime code."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "log_path": {"type": "string", "description": "Path to SAS .log file."},
+                "extract_mprint": {"type": "boolean", "default": True},
+            },
+            "required": ["log_path"],
+        },
+    },
+    {
+        "name": "stratashift_generate_excel_bridge",
+        "description": (
+            "Inventory all Excel and Windows UNC/drive-letter file references across a SAS estate and generate "
+            "a Unity Catalog Volume sync manifest + hardened Bronze Excel quarantine reader & Gold delivery helper."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_dir": {"type": "string"},
+                "output_dir": {"type": "string"},
+                "catalog": {"type": "string", "default": "enterprise_migration"},
+                "project_name": {"type": "string", "default": "enterprise-migration"},
+            },
+            "required": ["source_dir", "output_dir"],
+        },
+    },
+    {
+        "name": "stratashift_verify_parity",
+        "description": (
+            "Run 3-tier deterministic Data Parity Proof (Schema, Statistical Aggregates, Key-Aligned Row/Cell Diff + "
+            "SHA-256 Certificate) between a legacy baseline file and a target file, honoring signed parity_waivers.yaml."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "legacy_file": {"type": "string"},
+                "target_file": {"type": "string"},
+                "key_columns": {"type": "array", "items": {"type": "string"}},
+                "waivers_path": {"type": "string"},
+            },
+            "required": ["legacy_file", "target_file"],
+        },
+    },
+    {
+        "name": "stratashift_spark_parity_sql",
+        "description": (
+            "Generate zero-egress Databricks Spark SQL parity proof queries (Tier 1 Schema, Tier 2 Aggregates, "
+            "Tier 3 FULL OUTER JOIN + BIT_XOR(XXHASH64) checksums) for two Unity Catalog Delta tables."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "legacy_table": {"type": "string", "description": "3-level UC table: catalog.schema.table"},
+                "target_table": {"type": "string", "description": "3-level UC table: catalog.schema.table"},
+                "key_columns": {"type": "array", "items": {"type": "string"}},
+                "compare_columns": {"type": "array", "items": {"type": "string"}},
+                "numeric_columns": {"type": "array", "items": {"type": "string"}},
+                "redact_key_samples": {"type": "boolean", "default": True},
+            },
+            "required": ["legacy_table", "target_table", "key_columns", "compare_columns"],
+        },
+    },
+    {
+        "name": "stratashift_status",
+        "description": "Query SQLite migration state DB for unit progress, escalations, and Parity Certificates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_db": {"type": "string", "description": "Path to .stratashift/state.db"},
+            },
+            "required": ["state_db"],
+        },
+    },
+]
+
+
+class StrataShiftMCPServer:
+    """Handles MCP JSON-RPC 2.0 requests cleanly over stdio or direct dispatch."""
+
+    def handle_tool_call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "stratashift_discover":
+            src_plugin = registry.get_source(arguments.get("source_platform", "sas"))
+            units = src_plugin.discover(Path(arguments["source_dir"]))
+            plan = DAGWavePlanner().build_plan(
+                project_name=arguments.get("project_name", "enterprise-migration"),
+                source_platform=arguments.get("source_platform", "sas"),
+                target_platform=arguments.get("target_platform", "databricks"),
+                units=units,
+            )
+            return {
+                "project_name": plan.project_name,
+                "unit_count": len(plan.units),
+                "waves": plan.waves,
+                "total_hazards": plan.total_hazards,
+                "disposition_summary": {
+                    disp: sum(1 for u in plan.units if u.disposition.value == disp)
+                    for disp in sorted({u.disposition.value for u in plan.units})
+                },
+                "external_excel_or_network_refs": sum(len(u.external_files) for u in plan.units),
+                "units": [u.model_dump(mode="json") for u in plan.units],
+            }
+
+        if name == "stratashift_analyze_sas_log":
+            log_path = Path(arguments["log_path"])
+            anomalies = analyze_sas_log(log_path)
+            out: dict[str, Any] = {
+                "log_path": str(log_path),
+                "anomaly_count": len(anomalies),
+                "anomalies": [a.model_dump(mode="json") for a in anomalies],
+            }
+            if arguments.get("extract_mprint", True):
+                out["mprint_expanded_sas"] = extract_mprint_code(log_path)
+            return out
+
+        if name == "stratashift_generate_excel_bridge":
+            units = registry.get_source("sas").discover(Path(arguments["source_dir"]))
+            plan = DAGWavePlanner().build_plan(
+                project_name=arguments.get("project_name", "enterprise-migration"),
+                source_platform="sas",
+                target_platform="databricks",
+                units=units,
+            )
+            return generate_excel_bridge_assets(
+                plan=plan,
+                catalog=arguments.get("catalog", "enterprise_migration"),
+                output_dir=Path(arguments["output_dir"]),
+            )
+
+        if name == "stratashift_verify_parity":
+            leg = load_dataset(Path(arguments["legacy_file"]))
+            tgt = load_dataset(Path(arguments["target_file"]))
+            waivers_file = Path(arguments["waivers_path"]) if arguments.get("waivers_path") else None
+            cert = ParityEngine().compare(
+                unit_id="mcp_verify",
+                dataset_name=leg.name,
+                legacy=leg,
+                target=tgt,
+                key_columns=arguments.get("key_columns"),
+                waivers=load_parity_waivers(waivers_file),
+            )
+            return cert.model_dump(mode="json")
+
+        if name == "stratashift_spark_parity_sql":
+            bundle = generate_spark_parity_sql(
+                legacy_table=arguments["legacy_table"],
+                target_table=arguments["target_table"],
+                key_columns=arguments["key_columns"],
+                compare_columns=arguments["compare_columns"],
+                numeric_columns=arguments.get("numeric_columns"),
+                redact_key_samples=bool(arguments.get("redact_key_samples", True)),
+            )
+            return bundle.as_dict()
+
+        if name == "stratashift_status":
+            store = StateStore(Path(arguments["state_db"]))
+            metrics = store.load_metrics()
+            return {
+                "metrics": metrics.model_dump(mode="json") if metrics else None,
+                "units": [
+                    {
+                        "unit_id": u.unit_id,
+                        "wave": u.wave_index,
+                        "status": u.status.value,
+                        "disposition": u.disposition.value,
+                        "attempts": u.attempts,
+                    }
+                    for u in store.list_units()
+                ],
+                "certificates": [
+                    {
+                        "unit_id": c.unit_id,
+                        "dataset": c.dataset_name,
+                        "passed": c.passed,
+                        "score": c.overall_score,
+                        "cert_sha256": c.certificate_sha256,
+                    }
+                    for c in store.list_certificates()
+                ],
+            }
+
+        raise ValueError(f"Unknown MCP tool: {name}")
+
+    def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
+        method = req.get("method", "")
+        req_id = req.get("id")
+        params = req.get("params") or {}
+
+        # Notifications have no id and require no response
+        if method.startswith("notifications/"):
+            return None
+
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "stratashift", "version": __version__},
+                },
+            }
+
+        if method == "tools/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"tools": MCP_TOOLS},
+            }
+
+        if method == "tools/call":
+            tool_name = str(params.get("name", ""))
+            tool_args = dict(params.get("arguments") or {})
+            try:
+                result = self.handle_tool_call(tool_name, tool_args)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(result, indent=2)}],
+                        "isError": False,
+                    },
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}],
+                        "isError": True,
+                    },
+                }
+
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+
+    def serve_stdio(self) -> None:
+        """Run newline-delimited JSON-RPC 2.0 MCP loop on stdin/stdout."""
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError as exc:
+                err = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
+                continue
+
+            resp = self.handle_request(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()

@@ -1,0 +1,76 @@
+# StrataShift Enterprise Configuration Template
+# Stack: Claude Code / Opus 5.5 via Enterprise AI Gateway + Databricks Unity Catalog
+#
+# Copy to `migration.yaml` and replace <PLACEHOLDER> values for your environment.
+
+project_name: <DOMAIN_NAME>-sas-to-databricks
+source_platform: sas
+target_platform: databricks
+
+source_dir: ./legacy_sas_estate          # Supports .sas, .egp archives, and companion .log files
+output_dir: ./migrated_databricks_bundle
+golden_inputs_dir: ./golden_inputs       # Optional local/sanitized inputs for fast iteration
+golden_baselines_dir: ./golden_baselines # Optional local baseline exports (.csv/.parquet/.sas7bdat/.xpt)
+waivers_path: ./configs/parity_waivers.yaml
+state_db_path: ./.stratashift/state.db
+
+dataset_keys:
+  # table_name: ["primary_key_col_1", "primary_key_col_2"]
+  priced_positions: ["account_id"]
+
+models:
+  # Primary architect, monolith decomposition, & escalation debugger
+  primary_model: claude-opus-5-5
+  primary_thinking_level: high
+  escalation_thinking_level: xhigh
+
+  # Parallel wave worker subagents (faster/cheaper gateway-approved model)
+  worker_model: claude-sonnet-4-5
+  worker_thinking_level: medium
+  max_output_tokens: 32768
+  dry_run: false
+
+  gateway:
+    # Use 'anthropic_gateway' for /v1/messages OR 'openai_gateway' for /v1/chat/completions
+    provider: anthropic_gateway
+    base_url: https://ai-gateway.<CORP_DOMAIN>/anthropic/v1
+    auth_header_name: Authorization
+    auth_scheme: Bearer
+    token_env: ENTERPRISE_AI_GATEWAY_TOKEN
+    ca_bundle_path: /etc/ssl/certs/corp-root-ca.pem  # Remove or set null if using OS trust store
+    client_cert_path: null                           # Optional mTLS client cert path
+    timeout_seconds: 180
+    requests_per_minute: 60
+    max_retries: 4
+    extra_headers:
+      X-Cost-Center: "<COST_CENTER_ID>"
+      X-App-ID: "stratashift-sas-migration"
+      X-Data-Classification: "INTERNAL-CODE-ONLY"
+
+swarm:
+  max_parallel_workers: 6
+  max_hydrogen_repair_attempts: 3
+  max_neon_escalations: 2
+  max_tool_turns_per_agent: 14
+  fail_fast: false
+
+parity:
+  float_abs_tol: 1.0e-6
+  float_rel_tol: 1.0e-5
+  trim_trailing_whitespace: true
+  case_insensitive_columns: true
+  treat_sas_missing_as_null: true
+  max_diff_samples: 25
+  required_pass_rate: 1.0
+
+databricks:
+  catalog: migration_shadow_dev
+  bronze_schema: bronze_raw
+  silver_schema: silver_curated
+  gold_schema: gold_analytics
+  preferred_style: pyspark
+  bundle_name: <DOMAIN_NAME>_migrated_workflows
+  workspace_host_env: DATABRICKS_HOST
+  token_env: DATABRICKS_TOKEN
+  warehouse_id_env: DATABRICKS_WAREHOUSE_ID
+  execution_mode: databricks_live

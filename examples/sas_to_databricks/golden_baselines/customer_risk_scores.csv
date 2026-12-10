@@ -1,0 +1,7 @@
+customer_id,region_name,credit_limit,total_spend,tx_count,utilization_ratio,delinquency_bucket,risk_score,risk_band
+C001,Northeast,10000.0,2000.0,2,0.2,CURRENT,12.67,LOW
+C002,Midwest,5000.0,4000.0,3,0.8,DPD_31_60,54.71,MEDIUM
+C003,South,20000.0,3000.0,1,0.15,CURRENT,5.5,LOW
+C004,West,4000.0,5400.0,3,1.35,DPD_90_PLUS,86.08,HIGH
+C005,Northeast,15000.0,4500.0,1,0.3,DPD_1_30,13.17,LOW
+C006,West,8000.0,0.0,0,0.0,CURRENT,2.0,LOW

@@ -1,0 +1,16 @@
+# Signed Fix-Forward Parity Waivers
+# Every intentional divergence from a legacy SAS bug must be explicitly documented,
+# approved by a business/data steward, and sealed into the SHA-256 ParityCertificate.
+
+waivers:
+  - waiver_id: WVR-2026-001
+    dataset_name: priced_positions
+    column: product_code
+    # key_values: { account_id: "A10042" }  # Optional: omit to waive entire column, or set to scope to specific keys
+    category: fix_forward
+    reason: >
+      Legacy SAS script silently truncated product_code to LENGTH $7 (see SAS log
+      WARNING: Multiple lengths were specified). Databricks preserves full 12-char code.
+    approver: "<DATA_STEWARD_EMAIL>"
+    ticket_id: "DATA-4812"
+    expires_at: "2027-06-30"

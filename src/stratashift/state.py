@@ -1,0 +1,369 @@
+"""SQLite-backed durable checkpoint, artifact, certificate, and telemetry store.
+
+Enables long-running enterprise migrations (hundreds or thousands of workflows)
+to pause, recover from transient errors, and resume with zero lost work.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from stratashift.models import (
+    ArchitectureContract,
+    GeneratedArtifact,
+    MigrationMetrics,
+    MigrationUnit,
+    ParityCertificate,
+    SwarmTaskEvent,
+    UnitStatus,
+    WavePlan,
+)
+
+
+class StateStore:
+    """Durable SQLite persistence layer for a StrataShift migration run."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS metadata (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS units (
+                    unit_id TEXT PRIMARY KEY,
+                    wave_index INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    neon_escalations INTEGER NOT NULL DEFAULT 0,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS artifacts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    unit_id TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    target_path TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS parity_certificates (
+                    certificate_id TEXT PRIMARY KEY,
+                    unit_id TEXT NOT NULL,
+                    dataset_name TEXT NOT NULL,
+                    passed INTEGER NOT NULL,
+                    overall_score REAL NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    verified_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    agent_role TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    unit_id TEXT,
+                    wave_index INTEGER,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+                """
+            )
+
+    def save_wave_plan(self, plan: WavePlan) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO metadata (key, value_json, updated_at)
+                VALUES ('wave_plan', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (plan.model_dump_json(),),
+            )
+            for unit in plan.units:
+                existing_row = conn.execute(
+                    "SELECT payload_json FROM units WHERE unit_id = ?",
+                    (unit.unit_id,),
+                ).fetchone()
+                if existing_row is not None:
+                    prev = MigrationUnit.model_validate_json(existing_row["payload_json"])
+                    unit_to_store = unit.model_copy(
+                        update={
+                            "status": prev.status,
+                            "attempts": prev.attempts,
+                            "neon_escalations": prev.neon_escalations,
+                            "last_error": prev.last_error,
+                        }
+                    )
+                else:
+                    unit_to_store = unit
+
+                conn.execute(
+                    """
+                    INSERT INTO units (unit_id, wave_index, status, attempts, neon_escalations, payload_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(unit_id) DO UPDATE SET
+                        wave_index = excluded.wave_index,
+                        status = excluded.status,
+                        attempts = excluded.attempts,
+                        neon_escalations = excluded.neon_escalations,
+                        payload_json = excluded.payload_json,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (
+                        unit_to_store.unit_id,
+                        unit_to_store.wave_index,
+                        unit_to_store.status.value,
+                        unit_to_store.attempts,
+                        unit_to_store.neon_escalations,
+                        unit_to_store.model_dump_json(),
+                    ),
+                )
+
+    def load_wave_plan(self) -> WavePlan | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM metadata WHERE key = 'wave_plan'"
+            ).fetchone()
+            if not row:
+                return None
+            plan = WavePlan.model_validate_json(row["value_json"])
+            stored_units = {u.unit_id: u for u in self.list_units()}
+            plan.units = [stored_units.get(u.unit_id, u) for u in plan.units]
+            return plan
+
+    def save_contract(self, contract: ArchitectureContract) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO metadata (key, value_json, updated_at)
+                VALUES ('architecture_contract', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (contract.model_dump_json(),),
+            )
+
+    def load_contract(self) -> ArchitectureContract | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM metadata WHERE key = 'architecture_contract'"
+            ).fetchone()
+            return ArchitectureContract.model_validate_json(row["value_json"]) if row else None
+
+    def upsert_unit(self, unit: MigrationUnit) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO units (unit_id, wave_index, status, attempts, neon_escalations, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(unit_id) DO UPDATE SET
+                    wave_index = excluded.wave_index,
+                    status = excluded.status,
+                    attempts = excluded.attempts,
+                    neon_escalations = excluded.neon_escalations,
+                    payload_json = excluded.payload_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    unit.unit_id,
+                    unit.wave_index,
+                    unit.status.value,
+                    unit.attempts,
+                    unit.neon_escalations,
+                    unit.model_dump_json(),
+                ),
+            )
+
+    def get_unit(self, unit_id: str) -> MigrationUnit | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM units WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+            return MigrationUnit.model_validate_json(row["payload_json"]) if row else None
+
+    def list_units(self) -> list[MigrationUnit]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM units ORDER BY wave_index ASC, unit_id ASC"
+            ).fetchall()
+            return [MigrationUnit.model_validate_json(r["payload_json"]) for r in rows]
+
+    def update_unit_status(
+        self,
+        unit_id: str,
+        status: UnitStatus,
+        *,
+        attempts: int | None = None,
+        neon_escalations: int | None = None,
+        last_error: str | None = None,
+    ) -> MigrationUnit | None:
+        unit = self.get_unit(unit_id)
+        if unit is None:
+            return None
+        unit.status = status
+        if attempts is not None:
+            unit.attempts = attempts
+        if neon_escalations is not None:
+            unit.neon_escalations = neon_escalations
+        if last_error is not None:
+            unit.last_error = last_error
+        elif status == UnitStatus.PARITY_VERIFIED:
+            unit.last_error = None
+        self.upsert_unit(unit)
+        return unit
+
+    def save_artifact(self, artifact: GeneratedArtifact) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO artifacts (unit_id, attempt_number, target_path, payload_json)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    artifact.unit_id,
+                    artifact.attempt_number,
+                    artifact.target_path,
+                    artifact.model_dump_json(),
+                ),
+            )
+
+    def get_latest_artifact(self, unit_id: str) -> GeneratedArtifact | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT payload_json FROM artifacts
+                WHERE unit_id = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (unit_id,),
+            ).fetchone()
+            return GeneratedArtifact.model_validate_json(row["payload_json"]) if row else None
+
+    def save_certificate(self, cert: ParityCertificate) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO parity_certificates (
+                    certificate_id, unit_id, dataset_name, passed, overall_score, payload_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(certificate_id) DO UPDATE SET
+                    passed = excluded.passed,
+                    overall_score = excluded.overall_score,
+                    payload_json = excluded.payload_json,
+                    verified_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    cert.certificate_id,
+                    cert.unit_id,
+                    cert.dataset_name,
+                    1 if cert.passed else 0,
+                    cert.overall_score,
+                    cert.model_dump_json(),
+                ),
+            )
+
+    def list_certificates(self, unit_id: str | None = None) -> list[ParityCertificate]:
+        with self._connect() as conn:
+            if unit_id:
+                rows = conn.execute(
+                    "SELECT payload_json FROM parity_certificates WHERE unit_id = ? ORDER BY verified_at DESC",
+                    (unit_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT payload_json FROM parity_certificates ORDER BY unit_id ASC, dataset_name ASC"
+                ).fetchall()
+            return [ParityCertificate.model_validate_json(r["payload_json"]) for r in rows]
+
+    def record_event(self, event: SwarmTaskEvent) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO events (timestamp, agent_role, model, unit_id, wave_index, event_type, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.timestamp.isoformat(),
+                    event.agent_role,
+                    event.model,
+                    event.unit_id,
+                    event.wave_index,
+                    event.event_type,
+                    event.model_dump_json(),
+                ),
+            )
+
+    def list_events(self, limit: int = 200) -> list[SwarmTaskEvent]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM events ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [SwarmTaskEvent.model_validate_json(r["payload_json"]) for r in reversed(rows)]
+
+    def save_metrics(self, metrics: MigrationMetrics) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO metadata (key, value_json, updated_at)
+                VALUES ('latest_metrics', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (metrics.model_dump_json(),),
+            )
+
+    def load_metrics(self) -> MigrationMetrics | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM metadata WHERE key = 'latest_metrics'"
+            ).fetchone()
+            return MigrationMetrics.model_validate_json(row["value_json"]) if row else None
+
+    def export_audit_bundle(self, destination: Path) -> Path:
+        """Export the full migration state, certificates, and event ledger as JSON."""
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        plan = self.load_wave_plan()
+        contract = self.load_contract()
+        metrics = self.load_metrics()
+        bundle = {
+            "wave_plan": plan.model_dump(mode="json") if plan else None,
+            "architecture_contract": contract.model_dump(mode="json") if contract else None,
+            "metrics": metrics.model_dump(mode="json") if metrics else None,
+            "units": [u.model_dump(mode="json") for u in self.list_units()],
+            "certificates": [c.model_dump(mode="json") for c in self.list_certificates()],
+            "events": [e.model_dump(mode="json") for e in self.list_events(limit=1000)],
+        }
+        destination.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+        return destination

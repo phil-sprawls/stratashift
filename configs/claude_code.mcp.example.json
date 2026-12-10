@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "stratashift": {
+      "command": "stratashift",
+      "args": ["mcp-serve"],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

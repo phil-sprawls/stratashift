@@ -1,0 +1,349 @@
+"""Core typed domain models for StrataShift discovery, swarms, and parity proofs."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class UnitStatus(str, Enum):
+    """Lifecycle status of an individual legacy migration unit."""
+
+    DISCOVERED = "discovered"
+    PLANNED = "planned"
+    ANALYZING = "analyzing"
+    TRANSPILING = "transpiling"
+    VERIFYING = "verifying"
+    REPAIRING = "repairing"
+    ESCALATED_TO_NEON = "escalated_to_neon"
+    PARITY_VERIFIED = "parity_verified"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class HazardSeverity(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class SemanticHazard(BaseModel):
+    """A platform-specific semantic trap detected during static analysis."""
+
+    code: str = Field(description="Short hazard code, e.g. SAS_MISSING_SORT_ORDER.")
+    severity: HazardSeverity
+    title: str
+    description: str
+    line_number: int | None = None
+    snippet: str | None = None
+    mitigation_hint: str = Field(
+        description="Concrete translation rule for the Hydrogen transpiler."
+    )
+
+
+class MigrationDisposition(str, Enum):
+    """Enterprise triage classification determining how a legacy unit is migrated."""
+
+    TIER_A_AUTONOMOUS = "tier_a_autonomous"
+    TIER_B_REENGINEER = "tier_b_reengineer"
+    TIER_C_REPLACE = "tier_c_replace"
+    RETIRE_CANDIDATE = "retire_candidate"
+
+
+class ExternalFileRef(BaseModel):
+    """External Excel, flat file, ODS report, or Windows UNC network-share reference."""
+
+    direction: str = Field(description="'read', 'write', or 'read_write'")
+    file_format: str = Field(
+        description="'excel', 'csv', 'text', 'ods_excel', 'ods_pdf', 'sas7bdat', 'unknown'"
+    )
+    raw_path: str
+    is_network_share: bool = False
+    sheet_name: str | None = None
+    proc_or_stmt: str = ""
+    line_number: int | None = None
+    recommended_uc_volume_path: str = ""
+
+
+class LogAnomaly(BaseModel):
+    """Latent legacy SAS runtime anomaly extracted from historical SAS .log files."""
+
+    code: str
+    severity: HazardSeverity
+    line_number: int | None = None
+    message: str
+    mitigation_hint: str
+
+
+class ParityWaiver(BaseModel):
+    """Signed governance waiver allowing an intentional fix-forward divergence from legacy bugs."""
+
+    waiver_id: str
+    dataset_name: str
+    column: str | None = Field(
+        default=None,
+        description="Column name to waive, or None to waive specific row key_values.",
+    )
+    key_values: dict[str, str] | None = Field(
+        default=None,
+        description="Optional exact primary-key filter scoping the waiver to specific rows.",
+    )
+    category: str = Field(
+        default="fix_forward",
+        description="'fix_forward', 'non_deterministic_sort', 'legacy_bug', or 'rounding_tolerance'",
+    )
+    reason: str
+    approver: str
+    ticket_id: str = ""
+    expires_at: str | None = None
+
+
+class MacroReference(BaseModel):
+    """Macro definition or invocation discovered in legacy code."""
+
+    name: str
+    kind: str = Field(description="'definition' or 'invocation'")
+    parameters: list[str] = Field(default_factory=list)
+    line_number: int | None = None
+
+
+class MigrationUnit(BaseModel):
+    """A single discoverable legacy workflow unit (e.g., a .sas script or macro library)."""
+
+    unit_id: str = Field(description="Stable slug identifier, e.g. '03_risk_scoring'.")
+    source_path: str = Field(description="Path relative to source_dir.")
+    absolute_path: str = Field(description="Resolved filesystem path.")
+    unit_type: str = Field(
+        default="workflow",
+        description="Classification: 'macro_library', 'ingestion', 'transformation', 'mart', 'workflow'.",
+    )
+    platform: str = Field(default="sas")
+    line_count: int = 0
+    content_sha256: str = ""
+
+    # Lineage & dependencies
+    libnames: dict[str, str] = Field(default_factory=dict)
+    includes: list[str] = Field(default_factory=list)
+    macros_defined: list[MacroReference] = Field(default_factory=list)
+    macros_called: list[MacroReference] = Field(default_factory=list)
+    formats_defined: list[str] = Field(default_factory=list)
+    formats_used: list[str] = Field(default_factory=list)
+    inputs_read: list[str] = Field(default_factory=list)
+    outputs_written: list[str] = Field(default_factory=list)
+    procs_used: list[str] = Field(default_factory=list)
+    hazards: list[SemanticHazard] = Field(default_factory=list)
+    external_files: list[ExternalFileRef] = Field(default_factory=list)
+    log_anomalies: list[LogAnomaly] = Field(default_factory=list)
+    disposition: MigrationDisposition = MigrationDisposition.TIER_A_AUTONOMOUS
+    disposition_reasons: list[str] = Field(default_factory=list)
+
+    # Planning & runtime state
+    complexity_score: float = Field(default=1.0, ge=0.0)
+    wave_index: int = Field(default=0, ge=0)
+    dependencies: list[str] = Field(default_factory=list)
+    status: UnitStatus = UnitStatus.DISCOVERED
+    attempts: int = 0
+    neon_escalations: int = 0
+    last_error: str | None = None
+
+
+class DependencyEdge(BaseModel):
+    """Directed lineage edge: source_unit_id must migrate before target_unit_id."""
+
+    source_unit_id: str
+    target_unit_id: str
+    reason: str = Field(description="Dataset, %INCLUDE, macro, or format link.")
+    artifact_name: str = ""
+
+
+class WavePlan(BaseModel):
+    """Topological wave execution plan produced by the DAG planner & refined by Neon."""
+
+    project_name: str
+    source_platform: str
+    target_platform: str
+    created_at: datetime = Field(default_factory=utc_now)
+    units: list[MigrationUnit] = Field(default_factory=list)
+    edges: list[DependencyEdge] = Field(default_factory=list)
+    waves: list[list[str]] = Field(
+        default_factory=list,
+        description="Ordered list of waves; units within the same wave run in parallel.",
+    )
+    cycles_detected: list[list[str]] = Field(default_factory=list)
+    total_hazards: int = 0
+    estimated_autonomy_readiness: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Heuristic estimate of how autonomously this estate can be migrated.",
+    )
+
+
+class ArchitectureContract(BaseModel):
+    """Global migration blueprint established by Gemini 4 Neon before spawning Hydrogen swarms."""
+
+    contract_version: str = "1.0"
+    created_by_model: str = "gemini-4-neon"
+    created_at: datetime = Field(default_factory=utc_now)
+    target_platform: str = "databricks"
+    naming_conventions: dict[str, str] = Field(default_factory=dict)
+    shared_utilities_module: str = Field(
+        default="shared/sas_compat.py",
+        description="Path to shared compatibility helpers generated for all workers.",
+    )
+    shared_utilities_code: str = Field(
+        default="",
+        description="Reusable Python/PySpark helpers for SAS macros, formats, and date/missing semantics.",
+    )
+    semantic_rules: list[str] = Field(
+        default_factory=list,
+        description="Strict platform translation invariants enforced across all Hydrogen workers.",
+    )
+    table_mapping: dict[str, str] = Field(
+        default_factory=dict,
+        description="Legacy dataset identifier -> Target Unity Catalog table name.",
+    )
+    wave_notes: dict[int, str] = Field(default_factory=dict)
+
+
+class GeneratedArtifact(BaseModel):
+    """Code and metadata produced by a Hydrogen worker (or Neon escalation) for a unit."""
+
+    unit_id: str
+    target_path: str
+    language: str = "python"
+    code: str
+    test_code: str = ""
+    test_path: str = ""
+    databricks_task_spec: dict[str, Any] = Field(default_factory=dict)
+    translation_notes: list[str] = Field(default_factory=list)
+    hazards_addressed: list[str] = Field(default_factory=list)
+    produced_by_model: str = "gemini-4-hydrogen"
+    attempt_number: int = 1
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class ColumnProfileDiff(BaseModel):
+    """Aggregate / statistical diff for a single column."""
+
+    column: str
+    legacy_dtype: str
+    target_dtype: str
+    dtype_compatible: bool
+    legacy_nulls: int
+    target_nulls: int
+    legacy_sum: float | None = None
+    target_sum: float | None = None
+    legacy_mean: float | None = None
+    target_mean: float | None = None
+    legacy_min: str | None = None
+    target_min: str | None = None
+    legacy_max: str | None = None
+    target_max: str | None = None
+    passed: bool
+    note: str = ""
+
+
+class RowDiffSample(BaseModel):
+    """A single row- or cell-level discrepancy surfaced for autonomous debugging."""
+
+    key_values: dict[str, Any]
+    diff_kind: str = Field(description="'missing_in_target', 'extra_in_target', or 'value_mismatch'")
+    column: str | None = None
+    legacy_value: Any = None
+    target_value: Any = None
+    delta: float | None = None
+
+
+class ParityTierResult(BaseModel):
+    """Outcome of one tier of the multi-tier parity proof."""
+
+    tier_name: str
+    passed: bool
+    summary: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ParityCertificate(BaseModel):
+    """Auditable, hashed proof of legacy-to-target data parity for a dataset/unit."""
+
+    certificate_id: str
+    unit_id: str
+    dataset_name: str
+    verified_at: datetime = Field(default_factory=utc_now)
+    passed: bool
+    overall_score: float = Field(ge=0.0, le=1.0)
+
+    legacy_row_count: int = 0
+    target_row_count: int = 0
+    matched_rows: int = 0
+    missing_in_target_count: int = 0
+    extra_in_target_count: int = 0
+    mismatched_cell_count: int = 0
+    total_cells_compared: int = 0
+
+    key_columns: list[str] = Field(default_factory=list)
+    tiers: list[ParityTierResult] = Field(default_factory=list)
+    column_diffs: list[ColumnProfileDiff] = Field(default_factory=list)
+    diff_samples: list[RowDiffSample] = Field(default_factory=list)
+    applied_waivers: list[ParityWaiver] = Field(default_factory=list)
+    waived_cell_count: int = 0
+
+    legacy_checksum_sha256: str = ""
+    target_checksum_sha256: str = ""
+    certificate_sha256: str = ""
+    diagnostic_summary: str = ""
+
+
+class SwarmTaskEvent(BaseModel):
+    """Telemetry event emitted by Neon or a Hydrogen worker."""
+
+    timestamp: datetime = Field(default_factory=utc_now)
+    agent_role: str = Field(description="'neon_orchestrator', 'hydrogen_worker', 'parity_engine'")
+    model: str
+    unit_id: str | None = None
+    wave_index: int | None = None
+    event_type: str
+    message: str
+    duration_ms: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MigrationMetrics(BaseModel):
+    """Executive KPI scorecard measuring migration speed, autonomy, and parity proof."""
+
+    run_id: str
+    project_name: str
+    started_at: datetime = Field(default_factory=utc_now)
+    completed_at: datetime | None = None
+    total_duration_seconds: float = 0.0
+
+    total_units: int = 0
+    units_verified: int = 0
+    units_failed: int = 0
+    units_skipped: int = 0
+    units_autonomous_first_pass: int = 0
+    units_repaired_by_hydrogen: int = 0
+    units_resolved_by_neon: int = 0
+
+    parity_pass_rate: float = 0.0
+    autonomy_rate: float = 0.0
+    mean_seconds_per_unit: float = 0.0
+
+    neon_calls: int = 0
+    hydrogen_calls: int = 0
+    neon_input_tokens: int = 0
+    neon_output_tokens: int = 0
+    hydrogen_input_tokens: int = 0
+    hydrogen_output_tokens: int = 0
+    estimated_cost_usd: float = 0.0

@@ -1,0 +1,13 @@
+1    libname silver '/data/silver';
+2    libname ovr xlsx 'S:\Risk\manual_overrides.xlsx';
+NOTE: Libref OVR was successfully assigned as follows:
+      Engine:        XLSX
+      Physical Name: S:\Risk\manual_overrides.xlsx
+15   data silver.priced_positions;
+NOTE: Character values have been converted to numeric values at the places given by: (Line):(Column).
+      24:18
+WARNING: Multiple lengths were specified for the variable product_code by input data set(s). This can cause truncation of data.
+NOTE: MERGE statement has more than one data set with repeats of BY values.
+NOTE: Division by zero detected at line 27 column 12.
+MPRINT(EXPAND_REGIONS):   data silver.priced_positions_ne; set silver.priced_positions; where region='NE'; run;
+MPRINT(EXPAND_REGIONS):   data silver.priced_positions_we; set silver.priced_positions; where region='WE'; run;

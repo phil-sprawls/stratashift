@@ -1,0 +1,5 @@
+region_name,customer_count,total_credit_exposure,total_spend,avg_risk_score,high_risk_customers,medium_risk_customers,low_risk_customers
+Midwest,1,5000.0,4000.0,54.71,0,1,0
+Northeast,2,25000.0,6500.0,12.92,0,0,2
+South,1,20000.0,3000.0,5.5,0,0,1
+West,2,12000.0,5400.0,44.04,1,0,1

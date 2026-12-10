@@ -1,0 +1,49 @@
+project_name: retail-credit-risk-sas-to-databricks
+source_platform: sas
+target_platform: databricks
+
+source_dir: ./sas_source
+output_dir: ./migrated_output
+golden_inputs_dir: ./golden_inputs
+golden_baselines_dir: ./golden_baselines
+state_db_path: ./.stratashift/state.db
+
+dataset_keys:
+  customers_clean: ["customer_id"]
+  tx_summary: ["customer_id"]
+  customer_risk_scores: ["customer_id"]
+  executive_risk_summary: ["region_name"]
+
+models:
+  primary_model: gemini-4-neon
+  primary_thinking_level: high
+  escalation_thinking_level: xhigh
+  worker_model: gemini-4-hydrogen
+  worker_thinking_level: medium
+  max_output_tokens: 32768
+  dry_run: false
+
+swarm:
+  max_parallel_workers: 4
+  max_hydrogen_repair_attempts: 3
+  max_neon_escalations: 2
+  max_tool_turns_per_agent: 12
+  fail_fast: false
+
+parity:
+  float_abs_tol: 1.0e-6
+  float_rel_tol: 1.0e-5
+  trim_trailing_whitespace: true
+  case_insensitive_columns: true
+  treat_sas_missing_as_null: true
+  max_diff_samples: 25
+  required_pass_rate: 1.0
+
+databricks:
+  catalog: retail_risk_prod
+  bronze_schema: bronze_raw
+  silver_schema: silver_curated
+  gold_schema: gold_analytics
+  preferred_style: pyspark
+  bundle_name: retail_credit_risk_workflows
+  execution_mode: local_python

@@ -1,0 +1,41 @@
+# Publicly Available SAS Scripts & Datasets Benchmark Manifest
+# All URLs point directly to official, publicly hosted open-source repositories.
+
+suites:
+  phuse_cdisc:
+    name: "PhUSE / CDISC Pilot 01 Clinical Trial SAS Scripts & ADaM Data"
+    description: >
+      Real third-party clinical trial SAS programs and FDA/CDISC ADaM transport
+      datasets (.xpt) maintained by the PhUSE Standard Analyses Working Group.
+    repository: "https://github.com/phuse-org/phuse-scripts"
+    scripts:
+      - filename: "demo_summary.sas"
+        url: "https://raw.githubusercontent.com/phuse-org/phuse-scripts/master/whitepapers/scriptathons/demographics/demo_summary.sas"
+      - filename: "demographics_v1.sas"
+        url: "https://raw.githubusercontent.com/phuse-org/phuse-scripts/master/tested/SAS/DM/demographics_v1.sas"
+      - filename: "ae_v1.sas"
+        url: "https://raw.githubusercontent.com/phuse-org/phuse-scripts/master/tested/SAS/AE/ae_v1.sas"
+      - filename: "macros/ae_meddra.sas"
+        url: "https://raw.githubusercontent.com/phuse-org/phuse-scripts/master/tested/SAS/macros/ae_meddra.sas"
+    datasets:
+      - filename: "adsl.xpt"
+        url: "https://raw.githubusercontent.com/phuse-org/phuse-scripts/master/data/adam/cdisc/adsl.xpt"
+      - filename: "adae.xpt"
+        url: "https://raw.githubusercontent.com/phuse-org/phuse-scripts/master/data/adam/cdisc/adae.xpt"
+
+  sas_hmeq:
+    name: "SAS Software Official HMEQ Home Equity Credit Risk (5,960 rows)"
+    description: >
+      Canonical SAS home-equity default dataset (5,960 applicants, 13 columns
+      with extensive real-world SAS missing values) from sassoftware/sas-viya-dmml-pipelines,
+      paired with a 4-script multi-wave SAS ETL, imputation, feature engineering,
+      and portfolio risk summary workflow.
+    repository: "https://github.com/sassoftware/sas-viya-dmml-pipelines"
+    local_workflow_dir: "./hmeq_sas_workflow"
+    datasets:
+      - filename: "hmeq.csv"
+        url: "https://raw.githubusercontent.com/sassoftware/sas-viya-dmml-pipelines/master/data/hmeq.csv"
+    dataset_keys:
+      hmeq_clean: ["loan_id"]
+      hmeq_features: ["loan_id"]
+      hmeq_portfolio_summary: ["job_category", "ltv_band"]
