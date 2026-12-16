@@ -177,6 +177,10 @@ class ParityConfig(BaseModel):
         le=1.0,
         description="Fraction of cells/rows required to pass parity (1.0 = 100% exact within tolerance).",
     )
+    engine: Literal["auto", "duckdb", "python"] = Field(
+        default="auto",
+        description="Local parity execution engine: 'auto' (DuckDB when available, else Python), 'duckdb', or 'python'.",
+    )
 
 
 class DatabricksTargetConfig(BaseModel):
@@ -188,12 +192,21 @@ class DatabricksTargetConfig(BaseModel):
     gold_schema: str = Field(default="gold_analytics")
     preferred_style: Literal["pyspark", "spark_sql", "hybrid"] = Field(default="pyspark")
     bundle_name: str = Field(default="sas_migrated_workflows")
+    compute_mode: Literal["serverless", "classic"] = Field(
+        default="serverless",
+        description="Compute target for emitted Databricks Asset Bundles ('serverless' works on Free Edition & Enterprise Serverless).",
+    )
     workspace_host_env: str = Field(default="DATABRICKS_HOST")
     token_env: str = Field(default="DATABRICKS_TOKEN")
     warehouse_id_env: str = Field(default="DATABRICKS_WAREHOUSE_ID")
-    execution_mode: Literal["local_python", "local_duckdb", "databricks_live"] = Field(
+    execution_mode: Literal["local_python", "local_duckdb", "pyspark_local", "databricks_live"] = Field(
         default="local_python",
-        description="How migrated artifacts are executed during parity verification.",
+        description=(
+            "How migrated artifacts are executed during parity verification: "
+            "'pyspark_local' executes `run_databricks(spark)` directly on local PySpark; "
+            "'databricks_live' executes against a Databricks workspace; "
+            "'local_python'/'local_duckdb' runs `run_local()`."
+        ),
     )
 
 

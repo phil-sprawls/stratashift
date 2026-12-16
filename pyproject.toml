@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "stratashift"
 version = "0.1.0"
-description = "Autonomous enterprise data platform migration engine orchestrated by Gemini 4 Neon and Hydrogen subagent swarms, with cryptographic-grade parity verification."
+description = "Open-source, model-agnostic SAS-to-Databricks migration, hazard triage, and auditable 3-tier data parity engine."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
@@ -17,9 +17,9 @@ keywords = [
   "sas",
   "databricks",
   "pyspark",
-  "gemini",
+  "duckdb",
+  "unity-catalog",
   "ai-agents",
-  "swarm",
   "data-parity",
   "enterprise-data",
 ]

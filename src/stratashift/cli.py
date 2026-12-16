@@ -11,13 +11,13 @@ from rich.panel import Panel
 from rich.table import Table
 
 from stratashift import __version__
-from stratashift.agents.gemini_runtime import DryRunDeterministicBackend, create_backend
+from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
+from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
-from stratashift.config import MigrationConfig
+from stratashift.config import MigrationConfig, ParityConfig
 from stratashift.models import MigrationDisposition, UnitStatus
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
-from stratashift.parity.loaders import load_dataset
-from stratashift.parity.spark_parity import generate_spark_parity_sql
+from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.plugins import DAGWavePlanner, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
 from stratashift.reporting import ReportGenerator
@@ -26,8 +26,8 @@ from stratashift.state import StateStore
 app = typer.Typer(
     name="stratashift",
     help=(
-        "StrataShift — Autonomous enterprise data platform migration engine "
-        "(Gemini 4 Neon orchestrator + Hydrogen subagent swarms + Parity Proof Engine)."
+        "StrataShift — Open-source, model-agnostic SAS-to-Databricks migration, "
+        "hazard triage, and auditable 3-tier Data Parity Proof Engine."
     ),
     no_args_is_help=True,
 )
@@ -150,6 +150,7 @@ def migrate(
         units=units,
     )
 
+    backend: AgentBackend
     if cfg.models.dry_run and simulate_repair:
         backend = DryRunDeterministicBackend(
             inject_first_pass_bug_for={"01_ingest_customers", "03_risk_scoring"}
@@ -205,17 +206,17 @@ def verify(
     target_file: Path = typer.Argument(..., exists=True, help="Migrated target dataset."),
     keys: str | None = typer.Option(None, "--keys", "-k", help="Comma-separated primary/composite key columns."),
     waivers: Path | None = typer.Option(None, "--waivers", help="Optional signed parity_waivers.yaml file."),
+    engine: str = typer.Option("auto", "--engine", "-e", help="Parity engine: auto (DuckDB when available), duckdb, or python."),
     out_cert: Path | None = typer.Option(None, "--out", "-o", help="Write ParityCertificate JSON to path."),
 ) -> None:
     """Run standalone multi-tier data parity verification between any two datasets."""
     key_list = [k.strip() for k in keys.split(",") if k.strip()] if keys else None
-    leg = load_dataset(legacy_file)
-    tgt = load_dataset(target_file)
-    cert = ParityEngine().compare(
+    parity_cfg = ParityConfig(engine=engine)  # type: ignore[arg-type]
+    cert = ParityEngine(parity_cfg).compare_files(
         unit_id="standalone",
-        dataset_name=leg.name,
-        legacy=leg,
-        target=tgt,
+        dataset_name=legacy_file.stem,
+        legacy_path=legacy_file,
+        target_path=target_file,
         key_columns=key_list,
         waivers=load_parity_waivers(waivers),
     )
@@ -303,9 +304,52 @@ def spark_parity_sql(
         console.print(combined)
 
 
+@app.command("verify-uc")
+def verify_uc(
+    legacy_table: str = typer.Argument(..., help="Legacy baseline Unity Catalog table (catalog.schema.table)."),
+    target_table: str = typer.Argument(..., help="Target migrated Unity Catalog table (catalog.schema.table)."),
+    keys: str = typer.Option(..., "--keys", "-k", help="Comma-separated primary/composite key columns."),
+    columns: str = typer.Option(..., "--columns", "-c", help="Comma-separated columns to compare."),
+    numeric: str | None = typer.Option(None, "--numeric", "-n", help="Comma-separated numeric columns."),
+    host: str | None = typer.Option(None, "--host", help="Databricks workspace URL (or DATABRICKS_HOST)."),
+    token: str | None = typer.Option(None, "--token", help="Databricks PAT/OAuth token (or DATABRICKS_TOKEN)."),
+    warehouse_id: str | None = typer.Option(None, "--warehouse-id", help="SQL Warehouse ID (or DATABRICKS_WAREHOUSE_ID)."),
+    out_cert: Path | None = typer.Option(None, "--out", "-o", help="Write sealed ParityCertificate JSON to path."),
+) -> None:
+    """Execute zero-egress 3-tier Spark SQL parity on Databricks Unity Catalog & seal a ParityCertificate."""
+    cert = execute_spark_parity_uc(
+        legacy_table=legacy_table,
+        target_table=target_table,
+        key_columns=[k.strip() for k in keys.split(",") if k.strip()],
+        compare_columns=[c.strip() for c in columns.split(",") if c.strip()],
+        numeric_columns=[n.strip() for n in numeric.split(",") if n.strip()] if numeric else None,
+        host=host,
+        token=token,
+        warehouse_id=warehouse_id,
+    )
+    verdict = "[bold green]UC PARITY PROVEN[/bold green]" if cert.passed else "[bold red]UC PARITY FAILED[/bold red]"
+    console.print(
+        Panel.fit(
+            f"Verdict     : {verdict}\n"
+            f"Score       : {cert.overall_score * 100:.2f}%\n"
+            f"Rows        : legacy={cert.legacy_row_count}, target={cert.target_row_count}\n"
+            f"Legacy SHA  : {cert.legacy_checksum_sha256[:16]}\n"
+            f"Target SHA  : {cert.target_checksum_sha256[:16]}\n"
+            f"Cert SHA    : {cert.certificate_sha256[:16]}\n"
+            f"Summary     : {cert.diagnostic_summary}",
+            title=f"Zero-Egress Unity Catalog Parity — {cert.dataset_name}",
+        )
+    )
+    if out_cert:
+        out_cert.parent.mkdir(parents=True, exist_ok=True)
+        out_cert.write_text(cert.model_dump_json(indent=2), encoding="utf-8")
+    if not cert.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command("mcp-serve")
 def mcp_serve() -> None:
-    """Start StrataShift stdio MCP Server for Claude Code (Opus 5.5) integration."""
+    """Start StrataShift stdio MCP Server for coding-agent integration (Claude Code, Antigravity, Cursor)."""
     from stratashift.mcp_server import StrataShiftMCPServer
 
     StrataShiftMCPServer().serve_stdio()

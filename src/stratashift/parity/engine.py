@@ -85,6 +85,56 @@ class ParityEngine:
     def __init__(self, config: ParityConfig | None = None) -> None:
         self.config = config or ParityConfig()
 
+    def compare_files(
+        self,
+        *,
+        unit_id: str,
+        dataset_name: str,
+        legacy_path: Path,
+        target_path: Path,
+        key_columns: list[str] | None = None,
+        waivers: list[ParityWaiver] | None = None,
+    ) -> ParityCertificate:
+        """Compare two dataset files, using DuckDB when enabled/supported and falling back to Python."""
+        from stratashift.parity.duckdb_engine import (
+            _DUCKDB_NATIVE_EXTS,
+            compare_files_duckdb,
+            duckdb_available,
+        )
+        from stratashift.parity.loaders import load_dataset
+
+        use_duckdb = (
+            self.config.engine in ("auto", "duckdb")
+            and duckdb_available()
+            and legacy_path.suffix.lower() in _DUCKDB_NATIVE_EXTS
+            and target_path.suffix.lower() in _DUCKDB_NATIVE_EXTS
+        )
+        if self.config.engine == "duckdb" and not use_duckdb:
+            raise RuntimeError(
+                "ParityConfig.engine='duckdb' requires `duckdb` installed and CSV/TSV/Parquet/JSONL inputs."
+            )
+        if use_duckdb:
+            return compare_files_duckdb(
+                config=self.config,
+                unit_id=unit_id,
+                dataset_name=dataset_name,
+                legacy_path=legacy_path,
+                target_path=target_path,
+                key_columns=key_columns,
+                waivers=waivers,
+            )
+
+        legacy_ds = load_dataset(legacy_path, name=dataset_name)
+        target_ds = load_dataset(target_path, name=dataset_name)
+        return self.compare(
+            unit_id=unit_id,
+            dataset_name=dataset_name,
+            legacy=legacy_ds,
+            target=target_ds,
+            key_columns=key_columns,
+            waivers=waivers,
+        )
+
     def _normalize_dataset(self, ds: TabularDataset) -> tuple[list[str], list[dict[str, Any]]]:
         cfg = self.config
         if cfg.case_insensitive_columns:

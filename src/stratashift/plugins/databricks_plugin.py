@@ -33,15 +33,17 @@ class DatabricksTargetPlugin(TargetPlugin):
     def render_target_guidelines(self, config: MigrationConfig) -> str:
         db = config.databricks
         return (
-            f"Target Platform: Databricks Lakehouse (Unity Catalog + Delta Lake)\n"
+            f"Target Platform: Databricks Lakehouse (Unity Catalog + Delta Lake, compute={db.compute_mode})\n"
             f"- Default Catalog: `{db.catalog}`\n"
             f"- Medallion Schemas: bronze=`{db.bronze_schema}`, silver=`{db.silver_schema}`, gold=`{db.gold_schema}`\n"
             f"- Preferred Style: `{db.preferred_style}`\n"
+            "- Prefer deterministic Catalyst primitives from `stratashift.compat.pyspark_sas` "
+            "(e.g., `spark_nodupkey`, `spark_intck_months`, `spark_sas_lt`, `spark_sas_sum`, `spark_apply_format`, `spark_sas_merge`) "
+            "and `shared.sas_compat` rather than re-implementing SAS edge cases ad hoc.\n"
             "- Write Delta tables with `.write.mode('overwrite').format('delta').saveAsTable('<catalog>.<schema>.<table>')`.\n"
-            "- Every job module MUST implement BOTH:\n"
-            "  1. `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` using pure Python stdlib "
-            "     (csv/math/datetime) + `shared.sas_compat` so golden-dataset parity checks execute locally in <1s.\n"
-            "  2. `run_databricks(spark, catalog: str = ...)` using idiomatic PySpark DataFrames and Spark SQL.\n"
+            "- Every job module MUST implement `run_databricks(spark, catalog: str = ...)` using idiomatic PySpark "
+            "(primary verified artifact under `execution_mode='pyspark_local'` and `'databricks_live'`), "
+            "plus `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` when local pure-Python fallback is needed.\n"
             "- Ensure deterministic sorting, explicit NULL/missing handling, and exact rounding to match legacy outputs."
         )
 
@@ -55,6 +57,7 @@ class DatabricksTargetPlugin(TargetPlugin):
     ) -> list[Path]:
         output_dir.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
+        is_serverless = config.databricks.compute_mode == "serverless"
 
         # 1. Emit Databricks Asset Bundle (databricks.yml)
         tasks = []
@@ -69,11 +72,33 @@ class DatabricksTargetPlugin(TargetPlugin):
                     "parameters": ["--catalog", "${var.catalog}"],
                 },
             }
+            if is_serverless:
+                task["environment_key"] = "default"
             if unit.dependencies:
                 task["depends_on"] = [
                     {"task_key": _safe_task_key(dep)} for dep in unit.dependencies
                 ]
             tasks.append(task)
+
+        job_def: dict[str, object] = {
+            "name": f"[StrataShift] {plan.project_name} ({plan.source_platform} -> databricks)",
+            "tasks": tasks,
+            "tags": {
+                "migrated_by": "stratashift",
+                "compute_mode": config.databricks.compute_mode,
+                "primary_agent": config.models.primary_model,
+                "worker_swarm": config.models.worker_model,
+            },
+        }
+        if is_serverless:
+            job_def["environments"] = [
+                {
+                    "environment_key": "default",
+                    "spec": {
+                        "client": "2",
+                    },
+                }
+            ]
 
         bundle = {
             "bundle": {
@@ -87,15 +112,7 @@ class DatabricksTargetPlugin(TargetPlugin):
             },
             "resources": {
                 "jobs": {
-                    f"{config.databricks.bundle_name}_pipeline": {
-                        "name": f"[StrataShift] {plan.project_name} ({plan.source_platform} -> databricks)",
-                        "tasks": tasks,
-                        "tags": {
-                            "migrated_by": "stratashift",
-                            "primary_agent": config.models.primary_model,
-                            "worker_swarm": config.models.worker_model,
-                        },
-                    }
+                    f"{config.databricks.bundle_name}_pipeline": job_def,
                 }
             },
             "targets": {

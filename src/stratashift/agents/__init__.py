@@ -1,9 +1,10 @@
-"""Agentic orchestration layer: Gemini 4 Neon coordinator + Hydrogen worker swarms."""
+"""Pluggable agentic orchestration layer (Gemini, Anthropic/OpenAI Enterprise Gateways, and dry-run)."""
 
+from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
+from stratashift.agents.gateway_runtime import EnterpriseGatewayBackend
 from stratashift.agents.gemini_runtime import (
     AgentBackend,
     AgentResponse,
-    DryRunDeterministicBackend,
     GeminiInteractionsBackend,
     ToolDefinition,
     create_backend,
@@ -15,6 +16,7 @@ __all__ = [
     "AgentBackend",
     "AgentResponse",
     "DryRunDeterministicBackend",
+    "EnterpriseGatewayBackend",
     "EscalationPacket",
     "GeminiInteractionsBackend",
     "HydrogenWorker",
