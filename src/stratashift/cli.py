@@ -609,7 +609,12 @@ def actions_cmd(
 
     reg_entries = store.list_table_entries() if store else None
     board_path = generate_action_board_html(
-        plan, items, out_dir / "lineage_blocker_board.html", registry_entries=reg_entries
+        plan,
+        items,
+        out_dir / "lineage_blocker_board.html",
+        registry_entries=reg_entries,
+        state=store,
+        ownership=overlay,
     )
     written.append(board_path)
 

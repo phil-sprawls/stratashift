@@ -501,22 +501,196 @@ def export_actions_markdown(actions: list[ActionItem], destination: Path) -> Pat
 # ---------------------------------------------------------------------------
 
 
+def build_lineage_graph_data(
+    plan: WavePlan,
+    actions: list[ActionItem],
+    *,
+    registry_entries: list[TableRegistryEntry] | None = None,
+    state: StateStore | None = None,
+    ownership: OwnershipOverlay | None = None,
+) -> dict[str, Any]:
+    """Build a unified Script + Table lineage graph payload for interactive UI tracing."""
+    reg_by_name: dict[str, TableRegistryEntry] = {}
+    for entry in registry_entries or []:
+        norm = entry.legacy_name.strip().lower()
+        reg_by_name[norm] = entry
+        short = norm.split(".")[-1]
+        reg_by_name.setdefault(short, entry)
+
+    actions_by_unit: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for act in actions:
+        actions_by_unit[act.unit_id].append(
+            {
+                "action_id": act.action_id,
+                "rule_id": act.rule_id,
+                "priority": act.priority.value,
+                "owner_role": act.owner_role,
+                "assignee": act.assignee,
+                "title": act.title,
+            }
+        )
+
+    cohort_resolver = LineageActionEngine(ownership=ownership)
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, str]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def _add_edge(src: str, dst: str, kind: str) -> None:
+        key = (src, dst, kind)
+        if src != dst and key not in seen_edges:
+            seen_edges.add(key)
+            edges.append({"source": src, "target": dst, "kind": kind})
+
+    def _ensure_table_node(raw_name: str) -> str | None:
+        norm = raw_name.strip().lower()
+        if not norm or norm.startswith("work."):
+            return None
+        tid = f"table:{norm}"
+        if tid in nodes:
+            return tid
+
+        entry = reg_by_name.get(norm) or reg_by_name.get(norm.split(".")[-1])
+        if entry is not None:
+            st = entry.state.value
+            active = (
+                entry.databricks_target_table
+                if st in ("parity_certified", "cutover_active")
+                else entry.sas_hydrated_table
+            )
+            nodes[tid] = {
+                "id": tid,
+                "kind": "table",
+                "label": entry.legacy_name,
+                "subtitle": entry.routing_view_name,
+                "status": st,
+                "cohort": entry.cohort,
+                "owner": entry.owner,
+                "active_source": active,
+                "sas_hydrated_table": entry.sas_hydrated_table,
+                "databricks_target_table": entry.databricks_target_table,
+                "routing_view": entry.routing_view_name,
+                "last_certificate_id": entry.last_certificate_id or "",
+                "wave": None,
+                "actions": [],
+            }
+        else:
+            nodes[tid] = {
+                "id": tid,
+                "kind": "table",
+                "label": norm,
+                "subtitle": "Unregistered source/target dataset",
+                "status": "sas_hydrated",
+                "cohort": "unassigned",
+                "owner": "",
+                "active_source": norm,
+                "sas_hydrated_table": norm,
+                "databricks_target_table": "",
+                "routing_view": "",
+                "last_certificate_id": "",
+                "wave": None,
+                "actions": [],
+            }
+        return tid
+
+    # 1. Add all script nodes + script<->table edges
+    for unit in plan.units:
+        sid = f"script:{unit.unit_id}"
+        stored = state.get_unit(unit.unit_id) if state is not None else None
+        live_status = stored.status.value if stored is not None else unit.status.value
+        last_error = (stored.last_error if stored is not None else unit.last_error) or ""
+        cohort = cohort_resolver.resolve_cohort(unit)
+
+        in_tables: list[str] = []
+        out_tables: list[str] = []
+        for raw_in in unit.inputs_read:
+            tid = _ensure_table_node(raw_in)
+            if tid:
+                in_tables.append(tid)
+                _add_edge(tid, sid, "reads")
+        for raw_out in unit.outputs_written:
+            tid = _ensure_table_node(raw_out)
+            if tid:
+                out_tables.append(tid)
+                _add_edge(sid, tid, "writes")
+
+        nodes[sid] = {
+            "id": sid,
+            "kind": "script",
+            "label": unit.unit_id,
+            "subtitle": unit.source_path,
+            "status": live_status,
+            "disposition": unit.disposition.value,
+            "wave": unit.wave_index,
+            "cohort": cohort.name,
+            "owner": cohort.tech_owner or cohort.business_owner,
+            "complexity": round(unit.complexity_score, 1),
+            "line_count": unit.line_count,
+            "hazards": [h.code for h in unit.hazards],
+            "external_files": [f.raw_path for f in unit.external_files],
+            "last_error": last_error,
+            "inputs": sorted(set(in_tables)),
+            "outputs": sorted(set(out_tables)),
+            "actions": actions_by_unit.get(unit.unit_id, []),
+        }
+
+    # 2. Add direct script->script edges (e.g., %include / macro library dependencies)
+    for edge in plan.edges:
+        src_sid = f"script:{edge.source_unit_id}"
+        dst_sid = f"script:{edge.target_unit_id}"
+        if src_sid in nodes and dst_sid in nodes:
+            if edge.reason in ("macro", "include", "format"):
+                _add_edge(src_sid, dst_sid, edge.reason)
+            else:
+                # If no intermediate table bridged src_sid -> dst_sid, connect directly
+                src_outs = set(nodes[src_sid].get("outputs", []))
+                dst_ins = set(nodes[dst_sid].get("inputs", []))
+                if not (src_outs & dst_ins):
+                    _add_edge(src_sid, dst_sid, edge.reason)
+
+    # Ensure any registered tables not directly referenced in plan still appear searchable
+    for entry in registry_entries or []:
+        _ensure_table_node(entry.legacy_name)
+
+    sorted_nodes = sorted(
+        nodes.values(),
+        key=lambda n: (0 if n["kind"] == "script" else 1, n.get("wave") if n.get("wave") is not None else 999, n["label"]),
+    )
+    return {"nodes": sorted_nodes, "edges": edges}
+
+
 def generate_action_board_html(
     plan: WavePlan,
     actions: list[ActionItem],
     destination: Path,
     *,
     registry_entries: list[TableRegistryEntry] | None = None,
+    state: StateStore | None = None,
+    ownership: OwnershipOverlay | None = None,
 ) -> Path:
-    """Render a standalone, client-side filterable HTML Lineage, Action & Cutover Board."""
+    """Render a standalone, client-side filterable HTML Lineage Explorer, Action & Cutover Board."""
     project_name = html.escape(plan.project_name)
     prio_counts = Counter(a.priority for a in actions)
     cohorts = sorted({a.cohort for a in actions})
     roles = sorted({a.owner_role for a in actions})
     waves = sorted({a.wave_index for a in actions})
 
+    lineage_data = build_lineage_graph_data(
+        plan,
+        actions,
+        registry_entries=registry_entries,
+        state=state,
+        ownership=ownership,
+    )
+    script_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "script")
+    table_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "table")
+    # Safe JSON embedding for <script> tag
+    lineage_json = json.dumps(lineage_data).replace("</", "<\\/")
+
     def _opts(vals: list[Any], prefix: str = "") -> str:
-        return "".join(f"<option value='{html.escape(str(v))}'>{html.escape(prefix + str(v))}</option>" for v in vals)
+        return "".join(
+            f"<option value='{html.escape(str(v))}'>{html.escape(prefix + str(v))}</option>"
+            for v in vals
+        )
 
     action_rows: list[str] = []
     for a in actions:
@@ -531,7 +705,7 @@ def generate_action_board_html(
             f"<td>{html.escape(a.owner_role)}</td>"
             f"<td><code>{html.escape(a.assignee or '—')}</code></td>"
             f"<td>Wave {a.wave_index}</td>"
-            f"<td><code>{html.escape(a.unit_id)}</code></td>"
+            f"<td><button class='jump-link' data-node='script:{html.escape(a.unit_id)}' title='Trace in Lineage Explorer'><code>{html.escape(a.unit_id)}</code></button></td>"
             f"<td><strong>{a.blocking_downstream_count}</strong></td>"
             f"<td><strong>{html.escape(a.title)}</strong><div class='desc'>{html.escape(a.description)}</div></td>"
             f"</tr>"
@@ -543,9 +717,10 @@ def generate_action_board_html(
     for e in registry_entries or []:
         st = e.state.value
         active = e.databricks_target_table if st in ("parity_certified", "cutover_active") else e.sas_hydrated_table
+        norm_tbl = e.legacy_name.strip().lower()
         reg_rows.append(
             f"<tr>"
-            f"<td><code>{html.escape(e.legacy_name)}</code></td>"
+            f"<td><button class='jump-link' data-node='table:{html.escape(norm_tbl)}' title='Trace in Lineage Explorer'><code>{html.escape(e.legacy_name)}</code></button></td>"
             f"<td><span class='badge badge-state-{html.escape(st)}'>{html.escape(st)}</span></td>"
             f"<td><code>{html.escape(e.routing_view_name)}</code></td>"
             f"<td><code>{html.escape(active)}</code></td>"
@@ -558,7 +733,7 @@ def generate_action_board_html(
     <table>
       <thead>
         <tr>
-          <th>Legacy SAS Table</th><th>Cutover State</th><th>Zero-Rewrite UC Routing View</th>
+          <th>Legacy SAS Table (Click to Trace)</th><th>Cutover State</th><th>Zero-Rewrite UC Routing View</th>
           <th>Active Source Table</th><th>Latest Parity Cert</th>
         </tr>
       </thead>
@@ -569,91 +744,222 @@ def generate_action_board_html(
     )
 
     doc = f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StrataShift Lineage &amp; Blocker Board — {project_name}</title>
+  <title>StrataShift Lineage Explorer &amp; Blocker Board — {project_name}</title>
   <style>
     :root {{
-      --bg: #0b1020; --panel: #131b31; --border: #24304f;
-      --text: #e6ecff; --muted: #93a4cc; --accent: #5eead4;
-      --crit: #ef4444; --high: #f59e0b; --med: #38bdf8; --low: #94a3b8; --ok: #22c55e;
+      --bg: #080d1a; --panel: #11192e; --soft: #17223d; --border: #253457;
+      --text: #eef2ff; --muted: #8ea1c8; --accent: #2dd4bf;
+      --crit: #fb7185; --high: #fbbf24; --med: #38bdf8; --low: #94a3b8; --ok: #34d399; --violet: #a78bfa;
+      --code-bg: #0a1020; --svg-bg: #0a1122;
+    }}
+    [data-theme="light"] {{
+      --bg: #f8fafc; --panel: #ffffff; --soft: #f1f5f9; --border: #cbd5e1;
+      --text: #0f172a; --muted: #475569; --accent: #0d9488;
+      --crit: #e11d48; --high: #d97706; --med: #0284c7; --low: #64748b; --ok: #059669; --violet: #7c3aed;
+      --code-bg: #f1f5f9; --svg-bg: #f8fafc;
     }}
     * {{ box-sizing: border-box; }}
-    body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 28px; line-height: 1.45; }}
-    .container {{ max-width: 1360px; margin: 0 auto; }}
-    h1 {{ margin: 0 0 6px; font-size: 26px; }}
-    .subtitle {{ color: var(--muted); margin-bottom: 22px; }}
-    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 22px; }}
-    .card {{ background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 15px 18px; }}
-    .card-label {{ font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.06em; }}
-    .card-value {{ font-size: 26px; font-weight: 700; margin-top: 4px; color: var(--accent); }}
+    body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 24px 28px 60px; line-height: 1.45; }}
+    .container {{ max-width: 1440px; margin: 0 auto; }}
+    .topbar {{ display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 18px; }}
+    h1 {{ margin: 0 0 4px; font-size: 25px; letter-spacing: -0.02em; }}
+    .subtitle {{ color: var(--muted); font-size: 13.5px; }}
+    .btn {{ cursor: pointer; font-family: inherit; font-size: 12.5px; font-weight: 600; padding: 7px 13px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }}
+    .btn:hover {{ border-color: var(--accent); color: var(--accent); }}
+    .view-tabs {{ display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }}
+    .view-tab {{ cursor: pointer; font-family: inherit; font-size: 13.5px; font-weight: 700; padding: 9px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }}
+    .view-tab.active {{ background: rgba(45,212,191,0.14); border-color: var(--accent); color: var(--accent); }}
+    .view-panel {{ display: none; }}
+    .view-panel.active {{ display: block; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }}
+    .card {{ background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }}
+    .card-label {{ font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.06em; font-weight: 700; }}
+    .card-value {{ font-size: 25px; font-weight: 800; margin-top: 4px; color: var(--accent); }}
     .filters {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; background: var(--panel); padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }}
-    select, input {{ background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-size: 13px; }}
-    h2 {{ margin: 26px 0 10px; font-size: 18px; }}
+    select, input {{ background: var(--code-bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-size: 13px; }}
+    h2 {{ margin: 26px 0 10px; font-size: 17px; }}
     table {{ width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 13px; }}
     th, td {{ padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }}
-    th {{ background: #18223e; color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 11px; }}
-    code {{ background: #0f172a; padding: 2px 6px; border-radius: 5px; font-size: 12px; color: #cbd5f5; }}
+    th {{ background: var(--soft); color: var(--muted); font-weight: 700; text-transform: uppercase; font-size: 11px; }}
+    code {{ background: var(--code-bg); padding: 2px 6px; border-radius: 5px; font-size: 12px; color: var(--text); }}
     .desc {{ color: var(--muted); font-size: 12px; margin-top: 4px; }}
-    .badge {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11px; }}
-    .badge-critical {{ background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }}
-    .badge-high {{ background: rgba(245,158,11,0.2); color: #fcd34d; border: 1px solid rgba(245,158,11,0.4); }}
-    .badge-medium {{ background: rgba(56,189,248,0.2); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.4); }}
-    .badge-low {{ background: rgba(148,163,184,0.2); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.4); }}
-    .badge-state-sas_hydrated {{ background: rgba(148,163,184,0.2); color: #cbd5e1; }}
-    .badge-state-migrated_shadow {{ background: rgba(245,158,11,0.2); color: #fcd34d; }}
-    .badge-state-parity_certified {{ background: rgba(56,189,248,0.2); color: #7dd3fc; }}
-    .badge-state-cutover_active {{ background: rgba(34,197,94,0.2); color: #86efac; }}
+    .jump-link {{ cursor: pointer; background: none; border: none; padding: 0; color: inherit; text-align: left; }}
+    .jump-link code {{ color: var(--accent); border: 1px solid rgba(45,212,191,0.3); }}
+    .jump-link:hover code {{ background: rgba(45,212,191,0.16); }}
+    .badge {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 10.5px; letter-spacing: 0.03em; }}
+    .badge-critical, .badge-failed {{ background: rgba(251,113,133,0.18); color: var(--crit); border: 1px solid rgba(251,113,133,0.4); }}
+    .badge-high, .badge-migrated_shadow, .badge-repairing, .badge-tier_b_reengineer {{ background: rgba(251,191,36,0.18); color: var(--high); border: 1px solid rgba(251,191,36,0.4); }}
+    .badge-medium, .badge-parity_certified, .badge-planned, .badge-discovered {{ background: rgba(56,189,248,0.18); color: var(--med); border: 1px solid rgba(56,189,248,0.4); }}
+    .badge-low, .badge-sas_hydrated, .badge-state-sas_hydrated {{ background: rgba(148,163,184,0.18); color: var(--low); border: 1px solid rgba(148,163,184,0.35); }}
+    .badge-ok, .badge-parity_verified, .badge-cutover_active, .badge-state-cutover_active {{ background: rgba(52,211,153,0.18); color: var(--ok); border: 1px solid rgba(52,211,153,0.4); }}
+    .badge-state-migrated_shadow {{ background: rgba(251,191,36,0.18); color: var(--high); }}
+    .badge-state-parity_certified {{ background: rgba(56,189,248,0.18); color: var(--med); }}
+    .badge-script {{ background: rgba(167,139,250,0.18); color: var(--violet); }}
+    .badge-table {{ background: rgba(45,212,191,0.18); color: var(--accent); }}
+
+    /* Lineage Explorer Layout */
+    .lin-shell {{ display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }}
+    @media (max-width: 1024px) {{ .lin-shell {{ grid-template-columns: 1fr; }} }}
+    .lin-sidebar {{ background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }}
+    .lin-search {{ width: 100%; margin-bottom: 10px; }}
+    .kind-pills {{ display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }}
+    .kind-pill {{ cursor: pointer; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--muted); }}
+    .kind-pill.active {{ border-color: var(--accent); color: var(--accent); background: rgba(45,212,191,0.12); }}
+    .node-list {{ max-height: 620px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }}
+    .node-item {{ cursor: pointer; text-align: left; width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--soft); color: var(--text); transition: border-color 0.12s; }}
+    .node-item:hover, .node-item.selected {{ border-color: var(--accent); background: rgba(45,212,191,0.10); }}
+    .node-item-top {{ display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }}
+    .node-item-name {{ font-weight: 700; font-size: 13px; word-break: break-all; }}
+    .node-item-sub {{ font-size: 11px; color: var(--muted); word-break: break-all; }}
+
+    .lin-main {{ display: flex; flex-direction: column; gap: 14px; }}
+    .lin-svg-wrap {{ background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }}
+    .lin-svg-head {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }}
+    .lin-svg-canvas {{ width: 100%; overflow-x: auto; background: var(--svg-bg); border: 1px solid var(--border); border-radius: 10px; }}
+    .lin-svg-canvas svg {{ display: block; min-width: 720px; width: 100%; height: auto; }}
+    .health-banner {{ padding: 10px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--soft); }}
+    .health-ok {{ border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.10); color: var(--ok); }}
+    .health-warn {{ border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.10); color: var(--high); }}
+    .health-bad {{ border-color: rgba(251,113,133,0.45); background: rgba(251,113,133,0.12); color: var(--crit); }}
+
+    .trace-cols {{ display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 14px; align-items: start; }}
+    @media (max-width: 1100px) {{ .trace-cols {{ grid-template-columns: 1fr; }} }}
+    .trace-col {{ background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }}
+    .trace-col-title {{ font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; }}
+    .dep-card {{ cursor: pointer; width: 100%; text-align: left; padding: 9px 11px; margin-bottom: 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--soft); color: var(--text); }}
+    .dep-card:hover {{ border-color: var(--accent); }}
+    .hop-lbl {{ font-size: 10.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; margin: 10px 0 6px; }}
+    .kv-grid {{ display: grid; grid-template-columns: 115px 1fr; gap: 6px 10px; font-size: 12.5px; margin-top: 10px; }}
+    .kv-k {{ color: var(--muted); font-weight: 600; }}
+    .mini-action {{ padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--soft); margin-top: 8px; font-size: 12px; }}
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>StrataShift Lineage &amp; Cross-Functional Blocker Board</h1>
-    <div class="subtitle">Project: <strong>{project_name}</strong> &middot; {len(plan.units)} Units &middot; {len(plan.waves)} Waves &middot; Deterministic Action Engine</div>
+    <div class="topbar">
+      <div>
+        <h1>StrataShift Lineage Explorer &amp; Action Control Plane</h1>
+        <div class="subtitle">Project: <strong>{project_name}</strong> &middot; {script_count} Scripts &middot; {table_count} Tables &middot; {len(plan.waves)} Waves &middot; Zero-Server Interactive View</div>
+      </div>
+      <button class="btn" id="theme-btn">Light Mode</button>
+    </div>
 
     <div class="kpis">
-      <div class="card"><div class="card-label">Total Action Items</div><div class="card-value" id="visible-count">{len(actions)}</div></div>
+      <div class="card"><div class="card-label">Scripts / Tables</div><div class="card-value">{script_count} / {table_count}</div></div>
+      <div class="card"><div class="card-label">Action Items</div><div class="card-value" id="visible-count">{len(actions)}</div></div>
       <div class="card"><div class="card-label">Critical Blockers</div><div class="card-value" style="color:var(--crit)">{prio_counts[ActionPriority.CRITICAL]}</div></div>
       <div class="card"><div class="card-label">High Priority</div><div class="card-value" style="color:var(--high)">{prio_counts[ActionPriority.HIGH]}</div></div>
-      <div class="card"><div class="card-label">Cohorts Involved</div><div class="card-value">{len(cohorts)}</div></div>
-      <div class="card"><div class="card-label">Owner Roles</div><div class="card-value">{len(roles)}</div></div>
+      <div class="card"><div class="card-label">Cohorts / Roles</div><div class="card-value">{len(cohorts)} / {len(roles)}</div></div>
     </div>
 
-    <div class="filters">
-      <select id="f-cohort"><option value="">All Cohorts</option>{_opts(cohorts)}</select>
-      <select id="f-role"><option value="">All Owner Roles</option>{_opts(roles)}</select>
-      <select id="f-priority">
-        <option value="">All Priorities</option>
-        <option value="critical">CRITICAL</option>
-        <option value="high">HIGH</option>
-        <option value="medium">MEDIUM</option>
-        <option value="low">LOW</option>
-      </select>
-      <select id="f-wave"><option value="">All Waves</option>{_opts(waves, "Wave ")}</select>
-      <input id="f-search" type="text" placeholder="Search unit, title, path..." style="min-width:240px;" />
+    <div class="view-tabs">
+      <button class="view-tab active" data-view="lineage">Lineage Explorer (Search &amp; Trace)</button>
+      <button class="view-tab" data-view="actions">Action &amp; Blocker Board ({len(actions)})</button>
     </div>
 
-    <table>
-      <thead>
-        <tr>
-          <th>Action ID</th><th>Priority</th><th>Cohort</th><th>Owner Role</th>
-          <th>Assignee</th><th>Wave</th><th>Unit</th><th>Blast Radius</th><th>Action &amp; Context</th>
-        </tr>
-      </thead>
-      <tbody id="actions-body">
-        {"".join(action_rows)}
-      </tbody>
-    </table>
+    <!-- VIEW 1: INTERACTIVE LINEAGE EXPLORER -->
+    <section class="view-panel active" id="view-lineage">
+      <div class="lin-shell">
+        <aside class="lin-sidebar">
+          <input class="lin-search" id="lin-search" type="text" placeholder="Search script or table name..." />
+          <div class="kind-pills" id="lin-kind-pills">
+            <button class="kind-pill active" data-kind="all">All ({script_count + table_count})</button>
+            <button class="kind-pill" data-kind="script">Scripts ({script_count})</button>
+            <button class="kind-pill" data-kind="table">Tables ({table_count})</button>
+            <button class="kind-pill" data-kind="attention">Needs Attention</button>
+          </div>
+          <div class="node-list" id="lin-node-list"></div>
+        </aside>
 
-    {reg_section}
+        <div class="lin-main">
+          <div class="lin-svg-wrap">
+            <div class="lin-svg-head">
+              <strong id="lin-graph-title">Select a script or table to trace dependencies</strong>
+              <span class="subtitle">Click any node in the graph or lists below to re-center the trace</span>
+            </div>
+            <div class="lin-svg-canvas" id="lin-svg-canvas"></div>
+          </div>
+
+          <div class="health-banner" id="lin-health-banner">Select a node on the left to inspect upstream readiness and downstream blast radius.</div>
+
+          <div class="trace-cols">
+            <div class="trace-col">
+              <div class="trace-col-title"><span>&larr; Upstream Dependencies</span><span id="up-count">0</span></div>
+              <div id="lin-upstream"></div>
+            </div>
+            <div class="trace-col" style="border-color:var(--accent)">
+              <div class="trace-col-title"><span style="color:var(--accent)">Selected Focus Node</span><span id="focus-kind"></span></div>
+              <div id="lin-focus"></div>
+            </div>
+            <div class="trace-col">
+              <div class="trace-col-title"><span>Downstream Impact &rarr;</span><span id="down-count">0</span></div>
+              <div id="lin-downstream"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: ACTION BOARD & TABLE REGISTRY -->
+    <section class="view-panel" id="view-actions">
+      <div class="filters">
+        <select id="f-cohort"><option value="">All Cohorts</option>{_opts(cohorts)}</select>
+        <select id="f-role"><option value="">All Owner Roles</option>{_opts(roles)}</select>
+        <select id="f-priority">
+          <option value="">All Priorities</option>
+          <option value="critical">CRITICAL</option>
+          <option value="high">HIGH</option>
+          <option value="medium">MEDIUM</option>
+          <option value="low">LOW</option>
+        </select>
+        <select id="f-wave"><option value="">All Waves</option>{_opts(waves, "Wave ")}</select>
+        <input id="f-search" type="text" placeholder="Search unit, title, path..." style="min-width:240px;" />
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Action ID</th><th>Priority</th><th>Cohort</th><th>Owner Role</th>
+            <th>Assignee</th><th>Wave</th><th>Unit (Click to Trace)</th><th>Blast Radius</th><th>Action &amp; Context</th>
+          </tr>
+        </thead>
+        <tbody id="actions-body">
+          {"".join(action_rows)}
+        </tbody>
+      </table>
+
+      {reg_section}
+    </section>
   </div>
 
   <script>
+    const LINEAGE_DATA = {lineage_json};
+
     (function() {{
+      // Theme toggle
+      const themeBtn = document.getElementById('theme-btn');
+      themeBtn.addEventListener('click', () => {{
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        themeBtn.textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+      }});
+
+      // Top View Switcher
+      const viewTabs = document.querySelectorAll('.view-tab');
+      function switchView(viewName) {{
+        viewTabs.forEach(t => t.classList.toggle('active', t.dataset.view === viewName));
+        document.getElementById('view-lineage').classList.toggle('active', viewName === 'lineage');
+        document.getElementById('view-actions').classList.toggle('active', viewName === 'actions');
+      }}
+      viewTabs.forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
+
+      // Action Board Filtering
       const els = ['f-cohort','f-role','f-priority','f-wave','f-search'].map(id => document.getElementById(id));
-      function applyFilters() {{
+      function applyActionFilters() {{
         const [cohort, role, prio, wave, q] = els.map(e => e.value.toLowerCase());
         let visible = 0;
         document.querySelectorAll('tr.action-row').forEach(tr => {{
@@ -668,8 +974,310 @@ def generate_action_board_html(
         }});
         document.getElementById('visible-count').textContent = String(visible);
       }}
-      els.forEach(e => e.addEventListener('input', applyFilters));
-      els.forEach(e => e.addEventListener('change', applyFilters));
+      els.forEach(e => {{ e.addEventListener('input', applyActionFilters); e.addEventListener('change', applyActionFilters); }});
+
+      // Lineage Graph Indexes
+      const nodeMap = new Map();
+      const outAdj = new Map();
+      const inAdj = new Map();
+      LINEAGE_DATA.nodes.forEach(n => {{
+        nodeMap.set(n.id, n);
+        outAdj.set(n.id, []);
+        inAdj.set(n.id, []);
+      }});
+      LINEAGE_DATA.edges.forEach(e => {{
+        if (outAdj.has(e.source) && inAdj.has(e.target)) {{
+          outAdj.get(e.source).push(e.target);
+          inAdj.get(e.target).push(e.source);
+        }}
+      }});
+
+      function esc(s) {{
+        return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      }}
+
+      function statusColor(st) {{
+        if (['parity_verified','cutover_active'].includes(st)) return '#34d399';
+        if (['parity_certified'].includes(st)) return '#38bdf8';
+        if (['failed'].includes(st)) return '#fb7185';
+        if (['migrated_shadow','repairing'].includes(st)) return '#fbbf24';
+        return '#94a3b8';
+      }}
+
+      function needsAttention(n) {{
+        if (['failed','migrated_shadow','repairing'].includes(n.status)) return true;
+        if (n.kind === 'script' && (n.actions || []).length > 0) return true;
+        if (n.kind === 'script' && ['tier_b_reengineer','tier_c_replace'].includes(n.disposition)) return true;
+        return false;
+      }}
+
+      function bfs(startId, adj) {{
+        const dist = new Map();
+        const q = [[startId, 0]];
+        const visited = new Set([startId]);
+        while (q.length) {{
+          const [cur, d] = q.shift();
+          for (const nxt of (adj.get(cur) || [])) {{
+            if (!visited.has(nxt)) {{
+              visited.add(nxt);
+              dist.set(nxt, d + 1);
+              q.push([nxt, d + 1]);
+            }}
+          }}
+        }}
+        return dist;
+      }}
+
+      let selectedId = LINEAGE_DATA.nodes.length ? LINEAGE_DATA.nodes[0].id : null;
+      let kindFilter = 'all';
+      let searchQuery = '';
+
+      function renderSidebar() {{
+        const listEl = document.getElementById('lin-node-list');
+        const q = searchQuery.trim().toLowerCase();
+        const filtered = LINEAGE_DATA.nodes.filter(n => {{
+          if (kindFilter === 'script' && n.kind !== 'script') return false;
+          if (kindFilter === 'table' && n.kind !== 'table') return false;
+          if (kindFilter === 'attention' && !needsAttention(n)) return false;
+          if (!q) return true;
+          return (
+            n.label.toLowerCase().includes(q) ||
+            (n.subtitle || '').toLowerCase().includes(q) ||
+            (n.status || '').toLowerCase().includes(q) ||
+            (n.cohort || '').toLowerCase().includes(q)
+          );
+        }});
+        if (!filtered.length) {{
+          listEl.innerHTML = '<div class="desc" style="padding:10px;">No matching scripts or tables.</div>';
+          return;
+        }}
+        listEl.innerHTML = filtered.map(n => `
+          <button class="node-item ${{n.id === selectedId ? 'selected' : ''}}" data-id="${{esc(n.id)}}">
+            <div class="node-item-top">
+              <span class="badge badge-${{esc(n.kind)}}">${{n.kind.toUpperCase()}}</span>
+              <span class="badge badge-${{esc(n.status)}}">${{esc(n.status)}}</span>
+            </div>
+            <div class="node-item-name">${{esc(n.label)}}</div>
+            <div class="node-item-sub">${{esc(n.subtitle || n.cohort || '')}}</div>
+          </button>
+        `).join('');
+        listEl.querySelectorAll('.node-item').forEach(btn => {{
+          btn.addEventListener('click', () => selectNode(btn.dataset.id));
+        }});
+      }}
+
+      function renderDepList(containerId, distMap) {{
+        const el = document.getElementById(containerId);
+        if (!distMap.size) {{
+          el.innerHTML = '<div class="desc">None (leaf/root node in lineage).</div>';
+          return;
+        }}
+        const byHop = new Map();
+        for (const [id, hop] of distMap.entries()) {{
+          if (!byHop.has(hop)) byHop.set(hop, []);
+          byHop.get(hop).push(nodeMap.get(id));
+        }}
+        const hops = Array.from(byHop.keys()).sort((a,b) => a - b);
+        el.innerHTML = hops.map(h => {{
+          const cards = byHop.get(h).map(n => `
+            <button class="dep-card" data-id="${{esc(n.id)}}">
+              <div class="node-item-top">
+                <span class="badge badge-${{esc(n.kind)}}">${{n.kind.toUpperCase()}}</span>
+                <span class="badge badge-${{esc(n.status)}}">${{esc(n.status)}}</span>
+              </div>
+              <div class="node-item-name">${{esc(n.label)}}</div>
+              <div class="node-item-sub">${{n.kind === 'table' ? esc(n.active_source || '') : esc('Wave ' + n.wave + ' · ' + (n.disposition || ''))}}</div>
+            </button>
+          `).join('');
+          return `<div class="hop-lbl">Hop ${{h}} (${{byHop.get(h).length}})</div>` + cards;
+        }}).join('');
+        el.querySelectorAll('.dep-card').forEach(btn => {{
+          btn.addEventListener('click', () => selectNode(btn.dataset.id));
+        }});
+      }}
+
+      function renderMiniSvg(focus, upMap, downMap) {{
+        const canvas = document.getElementById('lin-svg-canvas');
+        const directUp = Array.from(upMap.entries()).filter(([,h]) => h === 1).map(([id]) => nodeMap.get(id));
+        const farUp = Array.from(upMap.entries()).filter(([,h]) => h > 1).map(([id]) => nodeMap.get(id));
+        const directDown = Array.from(downMap.entries()).filter(([,h]) => h === 1).map(([id]) => nodeMap.get(id));
+        const farDown = Array.from(downMap.entries()).filter(([,h]) => h > 1).map(([id]) => nodeMap.get(id));
+
+        const cols = [];
+        if (farUp.length) cols.push({{ title: 'Upstream (2+ hops)', nodes: farUp.slice(0, 6) }});
+        if (directUp.length) cols.push({{ title: 'Direct Upstream', nodes: directUp.slice(0, 6) }});
+        cols.push({{ title: 'Selected Focus', nodes: [focus], isFocus: true }});
+        if (directDown.length) cols.push({{ title: 'Direct Downstream', nodes: directDown.slice(0, 6) }});
+        if (farDown.length) cols.push({{ title: 'Downstream (2+ hops)', nodes: farDown.slice(0, 6) }});
+
+        const colW = 215, gapX = 48, boxW = 190, boxH = 54, gapY = 14, padX = 24, padY = 38;
+        const maxRows = Math.max(...cols.map(c => c.nodes.length), 1);
+        const svgW = Math.max(720, padX * 2 + cols.length * colW + (cols.length - 1) * gapX);
+        const svgH = Math.max(165, padY + maxRows * (boxH + gapY) + 22);
+
+        const pos = new Map();
+        let headersSvg = '';
+        let boxesSvg = '';
+
+        cols.forEach((col, ci) => {{
+          const x = padX + ci * (colW + gapX);
+          headersSvg += `<text x="${{x + boxW/2}}" y="22" text-anchor="middle" fill="#8ea1c8" font-size="11" font-weight="700">${{esc(col.title.toUpperCase())}}</text>`;
+          const totalH = col.nodes.length * boxH + (col.nodes.length - 1) * gapY;
+          const startY = padY + ((svgH - padY - 16) - totalH) / 2;
+          col.nodes.forEach((n, ri) => {{
+            const y = startY + ri * (boxH + gapY);
+            pos.set(n.id, {{ x, y, cx: x + boxW / 2, cy: y + boxH / 2 }});
+            const stroke = col.isFocus ? '#2dd4bf' : statusColor(n.status);
+            const sw = col.isFocus ? 2.5 : 1.7;
+            const shortLbl = n.label.length > 24 ? n.label.slice(0, 22) + '...' : n.label;
+            boxesSvg += `
+              <g class="svg-node" data-id="${{esc(n.id)}}" style="cursor:pointer;">
+                <rect x="${{x}}" y="${{y}}" width="${{boxW}}" height="${{boxH}}" rx="10" fill="#131c33" stroke="${{stroke}}" stroke-width="${{sw}}" />
+                <text x="${{x + 10}}" y="${{y + 20}}" fill="${{n.kind === 'script' ? '#a78bfa' : '#2dd4bf'}}" font-size="9.5" font-weight="800">${{n.kind.toUpperCase()}} &middot; ${{esc(n.status).toUpperCase()}}</text>
+                <text x="${{x + 10}}" y="${{y + 39}}" fill="#eef2ff" font-size="12" font-weight="700">${{esc(shortLbl)}}</text>
+              </g>
+            `;
+          }});
+        }});
+
+        let edgesSvg = '';
+        LINEAGE_DATA.edges.forEach(e => {{
+          const a = pos.get(e.source);
+          const b = pos.get(e.target);
+          if (!a || !b) return;
+          const x1 = a.x + boxW;
+          const y1 = a.cy;
+          const x2 = b.x;
+          const y2 = b.cy;
+          const mx = (x1 + x2) / 2;
+          edgesSvg += `<path d="M ${{x1}} ${{y1}} C ${{mx}} ${{y1}}, ${{mx}} ${{y2}}, ${{x2}} ${{y2}}" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#lin-arr)" />`;
+        }});
+
+        canvas.innerHTML = `
+          <svg viewBox="0 0 ${{svgW}} ${{svgH}}" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="lin-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+              </marker>
+            </defs>
+            ${{headersSvg}}
+            ${{edgesSvg}}
+            ${{boxesSvg}}
+          </svg>
+        `;
+        canvas.querySelectorAll('.svg-node').forEach(g => {{
+          g.addEventListener('click', () => selectNode(g.getAttribute('data-id')));
+        }});
+      }}
+
+      function selectNode(id) {{
+        if (!nodeMap.has(id)) return;
+        selectedId = id;
+        const focus = nodeMap.get(id);
+        const upMap = bfs(id, inAdj);
+        const downMap = bfs(id, outAdj);
+
+        document.getElementById('lin-graph-title').textContent = `Lineage Trace: ${{focus.label}} (${{focus.kind}})`;
+        document.getElementById('up-count').textContent = String(upMap.size);
+        document.getElementById('down-count').textContent = String(downMap.size);
+        document.getElementById('focus-kind').innerHTML = `<span class="badge badge-${{esc(focus.kind)}}">${{focus.kind.toUpperCase()}}</span>`;
+
+        // Upstream Health Banner
+        const upNodes = Array.from(upMap.keys()).map(nid => nodeMap.get(nid));
+        const badUp = upNodes.filter(n => ['failed','migrated_shadow','repairing'].includes(n.status));
+        const sasUp = upNodes.filter(n => n.status === 'sas_hydrated');
+        const banner = document.getElementById('lin-health-banner');
+        banner.className = 'health-banner';
+        if (badUp.length) {{
+          banner.classList.add('health-bad');
+          banner.textContent = `Upstream Attention: ${{badUp.length}} upstream node(s) are failed/unproven (${{badUp.map(n => n.label).join(', ')}}). Downstream parity should remain gated or routed via sas_hydrated.`;
+        }} else if (sasUp.length) {{
+          banner.classList.add('health-warn');
+          banner.textContent = `Mixed-Estate Active: ${{sasUp.length}} upstream table(s) still originate in SAS (${{sasUp.map(n => n.label).join(', ')}}) and route via sas_hydrated mirrors.`;
+        }} else {{
+          banner.classList.add('health-ok');
+          banner.textContent = upNodes.length
+            ? `Upstream Healthy: All ${{upNodes.length}} upstream dependency node(s) are verified/certified.`
+            : `Root Node: No upstream dependencies; downstream blast radius covers ${{downMap.size}} node(s).`;
+        }}
+
+        // Focus Card Details
+        const focusEl = document.getElementById('lin-focus');
+        if (focus.kind === 'script') {{
+          const actsHtml = (focus.actions || []).length
+            ? '<div class="hop-lbl">Open Action Items (' + focus.actions.length + ')</div>' +
+              focus.actions.map(a => `
+                <div class="mini-action">
+                  <span class="badge badge-${{esc(a.priority)}}">${{esc(a.priority.toUpperCase())}}</span>
+                  <code>${{esc(a.action_id)}}</code> &middot; <strong>${{esc(a.owner_role)}}</strong>
+                  <div style="margin-top:3px;">${{esc(a.title)}}</div>
+                </div>
+              `).join('')
+            : '<div class="desc" style="margin-top:10px;">No open action items on this script.</div>';
+          focusEl.innerHTML = `
+            <div style="font-size:16px;font-weight:800;margin-bottom:6px;">${{esc(focus.label)}}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <span class="badge badge-${{esc(focus.status)}}">${{esc(focus.status)}}</span>
+              <span class="badge badge-${{esc(focus.disposition)}}">${{esc(focus.disposition)}}</span>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-k">Source Path</div><div><code>${{esc(focus.subtitle)}}</code></div>
+              <div class="kv-k">Wave</div><div>Wave ${{esc(focus.wave)}}</div>
+              <div class="kv-k">Cohort</div><div>${{esc(focus.cohort)}}</div>
+              <div class="kv-k">Owner</div><div><code>${{esc(focus.owner || '—')}}</code></div>
+              <div class="kv-k">LOC / Compl.</div><div>${{esc(focus.line_count)}} LOC / ${{esc(focus.complexity)}}</div>
+              <div class="kv-k">Hazards</div><div>${{(focus.hazards || []).length ? focus.hazards.map(h => '<code>'+esc(h)+'</code>').join(' ') : 'None'}}</div>
+              ${{focus.last_error ? '<div class="kv-k">Last Error</div><div style="color:var(--crit)">'+esc(focus.last_error)+'</div>' : ''}}
+            </div>
+            ${{actsHtml}}
+          `;
+        }} else {{
+          focusEl.innerHTML = `
+            <div style="font-size:16px;font-weight:800;margin-bottom:6px;">${{esc(focus.label)}}</div>
+            <div style="margin-bottom:8px;"><span class="badge badge-${{esc(focus.status)}}">${{esc(focus.status)}}</span></div>
+            <div class="kv-grid">
+              <div class="kv-k">Active Route</div><div><code>${{esc(focus.active_source || '—')}}</code></div>
+              <div class="kv-k">Routing View</div><div><code>${{esc(focus.routing_view || '—')}}</code></div>
+              <div class="kv-k">SAS Mirror</div><div><code>${{esc(focus.sas_hydrated_table || '—')}}</code></div>
+              <div class="kv-k">Databricks Tgt</div><div><code>${{esc(focus.databricks_target_table || '—')}}</code></div>
+              <div class="kv-k">Latest Cert</div><div><code>${{esc(focus.last_certificate_id || '—')}}</code></div>
+              <div class="kv-k">Cohort</div><div>${{esc(focus.cohort)}}</div>
+            </div>
+          `;
+        }}
+
+        renderDepList('lin-upstream', upMap);
+        renderDepList('lin-downstream', downMap);
+        renderMiniSvg(focus, upMap, downMap);
+        renderSidebar();
+      }}
+
+      // Wire search & filter pills
+      document.getElementById('lin-search').addEventListener('input', e => {{
+        searchQuery = e.target.value;
+        renderSidebar();
+      }});
+      document.querySelectorAll('#lin-kind-pills .kind-pill').forEach(btn => {{
+        btn.addEventListener('click', () => {{
+          kindFilter = btn.dataset.kind;
+          document.querySelectorAll('#lin-kind-pills .kind-pill').forEach(p => p.classList.toggle('active', p === btn));
+          renderSidebar();
+        }});
+      }});
+
+      // Click-to-trace links inside Action Board and Table Registry
+      document.querySelectorAll('.jump-link').forEach(btn => {{
+        btn.addEventListener('click', () => {{
+          const targetId = btn.dataset.node;
+          if (nodeMap.has(targetId)) {{
+            switchView('lineage');
+            selectNode(targetId);
+          }}
+        }});
+      }});
+
+      if (selectedId) selectNode(selectedId);
+      else renderSidebar();
     }})();
   </script>
 </body>

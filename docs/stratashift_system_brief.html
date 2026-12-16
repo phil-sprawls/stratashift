@@ -1,0 +1,1507 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StrataShift v0.3.0 — System Brief, Architecture &amp; Visual Storyboard</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0f1629;
+      --bg-card: #131c33;
+      --bg-soft: #182340;
+      --border: #243254;
+      --border-strong: #334776;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --muted: #8da0c4;
+      --teal: #2dd4bf;
+      --teal-bg: rgba(45, 212, 191, 0.12);
+      --violet: #a78bfa;
+      --violet-bg: rgba(167, 139, 250, 0.13);
+      --emerald: #34d399;
+      --emerald-bg: rgba(52, 211, 153, 0.13);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.13);
+      --rose: #fb7185;
+      --rose-bg: rgba(251, 113, 133, 0.13);
+      --sky: #38bdf8;
+      --sky-bg: rgba(56, 189, 248, 0.13);
+      --code-bg: #090f1e;
+      --shadow: 0 18px 42px rgba(2, 6, 23, 0.45);
+      --svg-bg: #0b1224;
+      --svg-node: #141f38;
+      --svg-stroke: #314570;
+      --svg-text: #f1f5f9;
+      --svg-sub: #94a3b8;
+    }
+
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-soft: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --muted: #64748b;
+      --teal: #0d9488;
+      --teal-bg: rgba(13, 148, 136, 0.10);
+      --violet: #7c3aed;
+      --violet-bg: rgba(124, 58, 237, 0.10);
+      --emerald: #059669;
+      --emerald-bg: rgba(5, 150, 105, 0.10);
+      --amber: #d97706;
+      --amber-bg: rgba(217, 119, 6, 0.10);
+      --rose: #e11d48;
+      --rose-bg: rgba(225, 29, 72, 0.10);
+      --sky: #0284c7;
+      --sky-bg: rgba(2, 132, 199, 0.10);
+      --code-bg: #f1f5f9;
+      --shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      --svg-bg: #f8fafc;
+      --svg-node: #ffffff;
+      --svg-stroke: #cbd5e1;
+      --svg-text: #0f172a;
+      --svg-sub: #475569;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(1200px 600px at 10% -10%, rgba(45, 212, 191, 0.10), transparent 55%),
+        radial-gradient(1000px 550px at 90% -5%, rgba(167, 139, 250, 0.10), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Sticky Nav */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      background: linear-gradient(135deg, var(--teal), var(--violet));
+      box-shadow: 0 0 14px rgba(45, 212, 191, 0.5);
+    }
+    .ver-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--teal-bg);
+      color: var(--teal);
+      border: 1px solid color-mix(in srgb, var(--teal) 35%, transparent);
+    }
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      transition: color 0.15s;
+    }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions { display: flex; gap: 8px; }
+    .btn {
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text);
+      transition: all 0.15s;
+    }
+    .btn:hover { border-color: var(--teal); color: var(--teal); }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--teal), var(--sky));
+      color: #04131c;
+      border: none;
+    }
+    .btn-primary:hover { opacity: 0.9; color: #04131c; }
+
+    /* Layout */
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+    section { margin-top: 64px; }
+    .section-eyebrow {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--teal);
+      margin-bottom: 8px;
+    }
+    h1 {
+      font-size: clamp(30px, 4.5vw, 48px);
+      line-height: 1.1;
+      letter-spacing: -0.035em;
+      margin: 0 0 16px;
+    }
+    h2 {
+      font-size: clamp(22px, 2.8vw, 30px);
+      letter-spacing: -0.025em;
+      margin: 0 0 10px;
+    }
+    h3 {
+      font-size: 17px;
+      letter-spacing: -0.015em;
+      margin: 0 0 8px;
+    }
+    .lead {
+      font-size: 17px;
+      color: var(--text-secondary);
+      max-width: 820px;
+      margin: 0 0 28px;
+    }
+    .muted { color: var(--muted); }
+
+    /* Hero */
+    .hero {
+      padding: 36px;
+      border-radius: 20px;
+      background: linear-gradient(160deg, var(--bg-card), var(--bg-elev));
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow: hidden;
+    }
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      color: var(--text-secondary);
+    }
+    .pill-teal { background: var(--teal-bg); color: var(--teal); border-color: color-mix(in srgb, var(--teal) 35%, transparent); }
+    .pill-emerald { background: var(--emerald-bg); color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 35%, transparent); }
+    .pill-violet { background: var(--violet-bg); color: var(--violet); border-color: color-mix(in srgb, var(--violet) 35%, transparent); }
+    .pill-amber { background: var(--amber-bg); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
+    .pill-rose { background: var(--rose-bg); color: var(--rose); border-color: color-mix(in srgb, var(--rose) 35%, transparent); }
+    .pill-sky { background: var(--sky-bg); color: var(--sky); border-color: color-mix(in srgb, var(--sky) 35%, transparent); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+    .kpi {
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .kpi-val {
+      font-size: 30px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+    }
+    .kpi-lbl {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    .kpi-sub {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    /* Problem -> Solution Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+    .card-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+      margin-bottom: 12px;
+    }
+    .vs-row {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      font-size: 13px;
+    }
+    .vs-label {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      display: block;
+      margin-bottom: 3px;
+    }
+
+    /* Interactive Architecture Box */
+    .arch-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+    }
+    .arch-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 12px;
+      background: var(--svg-bg);
+      border: 1px solid var(--border);
+    }
+    .arch-node { cursor: pointer; transition: opacity 0.15s; }
+    .arch-node:hover rect { stroke-width: 2.5; }
+    .arch-detail {
+      margin-top: 16px;
+      padding: 18px 20px;
+      border-radius: 12px;
+      background: var(--bg-soft);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 18px;
+      align-items: center;
+    }
+    @media (max-width: 820px) {
+      .arch-detail { grid-template-columns: 1fr; }
+    }
+    pre, code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .cmd-box {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      color: var(--teal);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Visual Storyboard */
+    .sb-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .sb-tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sb-tab {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      transition: all 0.15s;
+    }
+    .sb-tab:hover { border-color: var(--teal); color: var(--text); }
+    .sb-tab.active {
+      background: var(--teal-bg);
+      border-color: var(--teal);
+      color: var(--teal);
+    }
+    .scene {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px;
+      box-shadow: var(--shadow);
+      margin-bottom: 20px;
+      display: none;
+    }
+    .scene.active, .storyboard-all .scene { display: block; }
+    .scene-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .scene-num {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--violet);
+    }
+    .scene-visual {
+      width: 100%;
+      border-radius: 12px;
+      background: var(--svg-bg);
+      border: 1px solid var(--border);
+      margin-bottom: 18px;
+      overflow: hidden;
+    }
+    .scene-visual svg { width: 100%; height: auto; display: block; }
+    .scene-meta {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+    }
+    .meta-box {
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-size: 13.5px;
+    }
+    .meta-title {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .sb-footer-nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 12px;
+    }
+    .storyboard-all .sb-footer-nav { display: none; }
+
+    /* Benchmark Comparison Chart */
+    .bench-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 18px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 900px) {
+      .bench-grid { grid-template-columns: 1fr; }
+    }
+    .bar-row { margin: 14px 0; }
+    .bar-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .bar-track {
+      height: 14px;
+      border-radius: 999px;
+      background: var(--bg-soft);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-soft);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* Artifact Links */
+    .link-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .link-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      text-decoration: none;
+      color: var(--text);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      transition: all 0.15s;
+    }
+    .link-card:hover {
+      border-color: var(--teal);
+      transform: translateY(-2px);
+      box-shadow: var(--shadow);
+    }
+    .link-card-title {
+      font-weight: 700;
+      font-size: 14.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .link-card-desc {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .link-path {
+      font-size: 11.5px;
+      color: var(--teal);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      margin-top: 2px;
+    }
+    .group-title {
+      font-size: 14px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 26px 0 12px;
+    }
+
+    @media print {
+      .nav, .sb-controls, .sb-footer-nav { display: none !important; }
+      .scene { display: block !important; page-break-inside: avoid; }
+      body { background: #fff; color: #000; }
+    }
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top">
+      <span class="brand-dot"></span>
+      <span>StrataShift</span>
+      <span class="ver-pill">v0.3.0</span>
+    </a>
+    <div class="nav-links">
+      <a href="#purpose">Purpose</a>
+      <a href="#architecture">How It Works</a>
+      <a href="#storyboard">Visual Storyboard</a>
+      <a href="#proof">Level of Proof</a>
+      <a href="#artifacts">Artifacts</a>
+    </div>
+    <div class="nav-actions">
+      <button class="btn" id="theme-toggle" title="Switch Light / Dark theme">Light Mode</button>
+      <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </div>
+</nav>
+
+<main class="container" id="top">
+
+  <!-- HERO -->
+  <header class="hero">
+    <div class="hero-badges">
+      <span class="pill pill-emerald">GitHub CI + Java 17 PySpark: Passing</span>
+      <span class="pill pill-teal">Live Databricks Free Edition: Proven</span>
+      <span class="pill pill-violet">Model-Agnostic: Gemini &middot; Claude &middot; OpenAI &middot; CLI/MCP</span>
+      <span class="pill pill-sky">Apache-2.0 Open Source</span>
+    </div>
+    <h1>Autonomous SAS &rarr; Databricks Migration,<br/>Proven by Deterministic Data Parity</h1>
+    <p class="lead">
+      StrataShift pairs a <strong>100% deterministic discovery, mixed-estate governance, and 3-tier verification spine</strong>
+      with <strong>pluggable AI self-healing</strong>—so regulated enterprises can exit legacy SAS without silent semantic drift,
+      data egress, or mixed-cohort cutover collisions.
+    </p>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-val" style="color:var(--emerald)">100.0%</div>
+        <div class="kpi-lbl">Live HMEQ Parity (4/4 Waves)</div>
+        <div class="kpi-sub">173,056 / 173,056 real cells certified via DuckDB + SHA-256</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val" style="color:var(--teal)">0 Rows</div>
+        <div class="kpi-lbl">VPC Data Egress on Databricks</div>
+        <div class="kpi-sub">Live <code>verify-uc</code> runs Tier 1/2/3 + BIT_XOR(XXHASH64) inside UC</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val" style="color:var(--violet)">2 / 77,480</div>
+        <div class="kpi-lbl">Real IEEE 754 Trap Caught Live</div>
+        <div class="kpi-sub">99.997% match flagged by DuckDB &rarr; auto-diagnosed &amp; fixed by Neon</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-val" style="color:var(--sky)">31 / 31</div>
+        <div class="kpi-lbl">Automated + Live PySpark Tests</div>
+        <div class="kpi-sub"><code>v0.2.0</code> &amp; <code>v0.3.0</code> CI + Releases green on GitHub Actions</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 1. PURPOSE -->
+  <section id="purpose">
+    <div class="section-eyebrow">01 &middot; System Purpose</div>
+    <h2>Why Enterprise SAS Exits Stall — And What StrataShift Solves</h2>
+    <p class="lead">
+      Translating syntax is only ~30% of a real enterprise SAS exit. Migrations break on messy legacy files,
+      invisible SAS-vs-Spark math differences, multi-cohort cutover dependencies, and cross-team ownership gaps.
+    </p>
+
+    <div class="grid-4">
+      <div class="card">
+        <div class="card-icon" style="background:var(--teal-bg);color:var(--teal)">1</div>
+        <h3>Messy Legacy Estates</h3>
+        <p class="muted" style="font-size:13.5px;margin:0">
+          Real estates mix <code>.sas</code>, <code>.egp</code> archives, dynamic <code>CALL EXECUTE</code> macros,
+          <code>.log</code> warnings, and <code>\\server\share\*.xlsx</code> Excel sprawl.
+        </p>
+        <div class="vs-row">
+          <span class="vs-label" style="color:var(--teal)">StrataShift Answer</span>
+          Zero-LLM static <code>discover</code> + <code>excel-bridge</code> produces a Tier A/B/C DAG and Unity Catalog Volume sync manifest on Day 1.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-icon" style="background:var(--violet-bg);color:var(--violet)">2</div>
+        <h3>Silent Semantic Drift</h3>
+        <p class="muted" style="font-size:13.5px;margin:0">
+          PySpark code that compiles often computes wrong numbers: SAS <code>.</code> sorts &lt; &minus;&infin;,
+          <code>NODUPKEY</code> keeps first row, <code>MERGE</code> overwrites shared cols, and rounding diverges.
+        </p>
+        <div class="vs-row">
+          <span class="vs-label" style="color:var(--violet)">StrataShift Answer</span>
+          Pre-verified <code>sas_compat</code> PySpark primitives + 3-tier deterministic Parity Engine (DuckDB + Databricks SQL) + signed waivers.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-icon" style="background:var(--sky-bg);color:var(--sky)">3</div>
+        <h3>Mixed-Estate Cutover Risk</h3>
+        <p class="muted" style="font-size:13.5px;margin:0">
+          Multi-cohort migrations run SAS and Databricks side-by-side for 12&ndash;18 months. Downstream jobs risk reading failed or stale upstream Databricks tables.
+        </p>
+        <div class="vs-row">
+          <span class="vs-label" style="color:var(--sky)">StrataShift Answer</span>
+          <code>TableCutoverRegistry</code> + Pre-Usage Parity Gate + atomic <code>CREATE OR REPLACE VIEW</code> zero-rewrite routing in Unity Catalog.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-icon" style="background:var(--amber-bg);color:var(--amber)">4</div>
+        <h3>Shared-Ownership Stalls</h3>
+        <p class="muted" style="font-size:13.5px;margin:0">
+          Infra owns Excel shares, Governance owns waivers, Data Science owns <code>PROC LOGISTIC</code>, and business cohorts enforce freeze windows.
+        </p>
+        <div class="vs-row">
+          <span class="vs-label" style="color:var(--amber)">StrataShift Answer</span>
+          Lineage-Driven Action Engine emits idempotent <code>ACT-*</code> items to Jira, Azure DevOps, GitHub Issues, CSV, and an interactive HTML Blocker Board.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. HOW IT WORKS -->
+  <section id="architecture">
+    <div class="section-eyebrow">02 &middot; How It Works</div>
+    <h2>Interactive 5-Stage Architecture (Click Any Stage)</h2>
+    <p class="lead">
+      <strong>Core Rule:</strong> Everything around discovery, planning, governance, and grading is <strong>100% deterministic</strong>.
+      AI accelerates business-logic translation and self-heals against exact deterministic diffs—never grading its own homework.
+    </p>
+
+    <div class="arch-wrap">
+      <svg class="arch-svg" viewBox="0 0 1160 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="StrataShift 5-Stage Architecture">
+        <defs>
+          <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2dd4bf" />
+          </marker>
+          <marker id="arrow-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
+          </marker>
+          <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+          </marker>
+        </defs>
+
+        <!-- Layer Banners -->
+        <rect x="20" y="16" width="440" height="26" rx="6" fill="rgba(45,212,191,0.12)" stroke="rgba(45,212,191,0.35)" />
+        <text x="240" y="33" text-anchor="middle" fill="#2dd4bf" font-size="11" font-weight="800" letter-spacing="1">100% DETERMINISTIC SPINE (ZERO LLM REQUIRED)</text>
+
+        <rect x="480" y="16" width="210" height="26" rx="6" fill="rgba(167,139,250,0.14)" stroke="rgba(167,139,250,0.4)" />
+        <text x="585" y="33" text-anchor="middle" fill="#a78bfa" font-size="11" font-weight="800" letter-spacing="1">PLUGGABLE AI + PRIMITIVES</text>
+
+        <rect x="710" y="16" width="430" height="26" rx="6" fill="rgba(52,211,153,0.12)" stroke="rgba(52,211,153,0.35)" />
+        <text x="925" y="33" text-anchor="middle" fill="#34d399" font-size="11" font-weight="800" letter-spacing="1">100% DETERMINISTIC PROOF &amp; ZERO-REWRITE CUTOVER</text>
+
+        <!-- Stage 1 -->
+        <g class="arch-node" data-stage="1">
+          <rect x="20" y="64" width="205" height="152" rx="14" fill="var(--svg-node)" stroke="#2dd4bf" stroke-width="2" />
+          <text x="36" y="90" fill="#2dd4bf" font-size="11" font-weight="800">STAGE 1</text>
+          <text x="36" y="112" fill="var(--svg-text)" font-size="15" font-weight="800">Discovery &amp; Triage</text>
+          <text x="36" y="136" fill="var(--svg-sub)" font-size="12">&bull; .sas / .egp / .log parser</text>
+          <text x="36" y="155" fill="var(--svg-sub)" font-size="12">&bull; 10+ SAS&rarr;Spark hazards</text>
+          <text x="36" y="174" fill="var(--svg-sub)" font-size="12">&bull; Tier A/B/C &amp; DAG waves</text>
+          <text x="36" y="193" fill="var(--svg-sub)" font-size="12">&bull; UNC Excel &rarr; UC Volume</text>
+        </g>
+
+        <!-- Stage 2 -->
+        <g class="arch-node" data-stage="2">
+          <rect x="255" y="64" width="205" height="152" rx="14" fill="var(--svg-node)" stroke="#38bdf8" stroke-width="1.8" />
+          <text x="271" y="90" fill="#38bdf8" font-size="11" font-weight="800">STAGE 2</text>
+          <text x="271" y="112" fill="var(--svg-text)" font-size="15" font-weight="800">Control Plane</text>
+          <text x="271" y="136" fill="var(--svg-sub)" font-size="12">&bull; Table Cutover Registry</text>
+          <text x="271" y="155" fill="var(--svg-sub)" font-size="12">&bull; Pre-Usage Parity Gate</text>
+          <text x="271" y="174" fill="var(--svg-sub)" font-size="12">&bull; Lineage Action Engine</text>
+          <text x="271" y="193" fill="var(--svg-sub)" font-size="12">&bull; Jira / ADO / GH / Board</text>
+        </g>
+
+        <!-- Stage 3 -->
+        <g class="arch-node" data-stage="3">
+          <rect x="485" y="64" width="205" height="152" rx="14" fill="var(--svg-node)" stroke="#a78bfa" stroke-width="1.8" />
+          <text x="501" y="90" fill="#a78bfa" font-size="11" font-weight="800">STAGE 3</text>
+          <text x="501" y="112" fill="var(--svg-text)" font-size="15" font-weight="800">Hybrid Conversion</text>
+          <text x="501" y="136" fill="var(--svg-sub)" font-size="12">&bull; Verified sas_compat libs</text>
+          <text x="501" y="155" fill="var(--svg-sub)" font-size="12">&bull; Parallel Worker Swarm</text>
+          <text x="501" y="174" fill="var(--svg-sub)" font-size="12">&bull; Frontier Escalation</text>
+          <text x="501" y="193" fill="var(--svg-sub)" font-size="12">&bull; Gemini / Gateway / MCP</text>
+        </g>
+
+        <!-- Stage 4 -->
+        <g class="arch-node" data-stage="4">
+          <rect x="715" y="64" width="205" height="152" rx="14" fill="var(--svg-node)" stroke="#34d399" stroke-width="1.8" />
+          <text x="731" y="90" fill="#34d399" font-size="11" font-weight="800">STAGE 4</text>
+          <text x="731" y="112" fill="var(--svg-text)" font-size="15" font-weight="800">3-Tier Parity Judge</text>
+          <text x="731" y="136" fill="var(--svg-sub)" font-size="12">&bull; Tier 1: Schema &amp; Types</text>
+          <text x="731" y="155" fill="var(--svg-sub)" font-size="12">&bull; Tier 2: Row/Stat Profiles</text>
+          <text x="731" y="174" fill="var(--svg-sub)" font-size="12">&bull; Tier 3: Row/Cell + Hash</text>
+          <text x="731" y="193" fill="var(--svg-sub)" font-size="12">&bull; DuckDB + Live UC SQL</text>
+        </g>
+
+        <!-- Stage 5 -->
+        <g class="arch-node" data-stage="5">
+          <rect x="945" y="64" width="195" height="152" rx="14" fill="var(--svg-node)" stroke="#fbbf24" stroke-width="1.8" />
+          <text x="961" y="90" fill="#fbbf24" font-size="11" font-weight="800">STAGE 5</text>
+          <text x="961" y="112" fill="var(--svg-text)" font-size="15" font-weight="800">Atomic Cutover</text>
+          <text x="961" y="136" fill="var(--svg-sub)" font-size="12">&bull; SHA-256 Certificates</text>
+          <text x="961" y="155" fill="var(--svg-sub)" font-size="12">&bull; Signed Fix-Forward Waivers</text>
+          <text x="961" y="174" fill="var(--svg-sub)" font-size="12">&bull; UC View Flip (0 rewrites)</text>
+          <text x="961" y="193" fill="var(--svg-sub)" font-size="12">&bull; Serverless DAB Bundle</text>
+        </g>
+
+        <!-- Forward Arrows -->
+        <line x1="225" y1="140" x2="251" y2="140" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)" />
+        <line x1="460" y1="140" x2="481" y2="140" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)" />
+        <line x1="690" y1="140" x2="711" y2="140" stroke="#a78bfa" stroke-width="2.2" marker-end="url(#arrow-violet)" />
+        <line x1="920" y1="140" x2="941" y2="140" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)" />
+
+        <!-- Autonomous Repair Feedback Loop -->
+        <path d="M 817 216 C 817 282, 587 282, 587 220" fill="none" stroke="#a78bfa" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrow-violet)" />
+        <rect x="606" y="255" width="196" height="28" rx="14" fill="var(--svg-node)" stroke="#a78bfa" />
+        <text x="704" y="273" text-anchor="middle" fill="#a78bfa" font-size="11.5" font-weight="700">Autonomous Self-Repair Loop</text>
+      </svg>
+
+      <div class="arch-detail" id="arch-detail">
+        <div>
+          <div class="pill pill-teal" id="ad-badge" style="margin-bottom:8px">STAGE 1 &middot; 100% DETERMINISTIC</div>
+          <h3 id="ad-title" style="margin-bottom:6px">Discovery, Hazard Triage &amp; Excel/UNC Decoupling</h3>
+          <p id="ad-body" class="muted" style="margin:0;font-size:14px">
+            Statically parses legacy <code>.sas</code>, <code>.egp</code>, and companion <code>.log</code> files with zero API keys.
+            Detects 10+ SAS&rarr;Spark semantic traps, classifies every script into Tier A/B/C, maps network-drive Excel paths to Unity Catalog Volumes, and emits a shareable HTML Estate Assessment Report.
+          </p>
+        </div>
+        <div class="cmd-box" id="ad-cmd">stratashift discover ./sas_estate --html-out estate_report.html
+stratashift excel-bridge ./sas_estate --catalog prod_mig</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. VISUAL STORYBOARD -->
+  <section id="storyboard">
+    <div class="section-eyebrow">03 &middot; Visual Storyboard</div>
+    <h2>6-Scene Enterprise Migration Walkthrough</h2>
+    <p class="lead">
+      Step through how a real healthcare, banking, or insurance data team uses StrataShift from Day-1 estate intake
+      through atomic Unity Catalog cutover—use the tabs, arrow buttons, or toggle <strong>Show All Scenes</strong>.
+    </p>
+
+    <div class="sb-controls">
+      <div class="sb-tabs" id="sb-tabs">
+        <button class="sb-tab active" data-scene="1">1. Estate Intake</button>
+        <button class="sb-tab" data-scene="2">2. Action Board</button>
+        <button class="sb-tab" data-scene="3">3. Mixed-Estate Gate</button>
+        <button class="sb-tab" data-scene="4">4. Self-Healing Loop</button>
+        <button class="sb-tab" data-scene="5">5. Zero-Egress Proof</button>
+        <button class="sb-tab" data-scene="6">6. Atomic Cutover</button>
+      </div>
+      <button class="btn" id="toggle-all-scenes">Show All 6 Scenes</button>
+    </div>
+
+    <div id="storyboard-container">
+
+      <!-- SCENE 1 -->
+      <article class="scene active" data-scene="1">
+        <div class="scene-header">
+          <div>
+            <div class="scene-num">Scene 1 of 6 &middot; Day 1 (Zero LLM / Zero Data Egress)</div>
+            <h3>Instant Estate Triage &amp; Excel Sprawl Decoupling</h3>
+          </div>
+          <span class="pill pill-teal">Persona: Staff Data Architect</span>
+        </div>
+        <div class="scene-visual">
+          <svg viewBox="0 0 1100 220" xmlns="http://www.w3.org/2000/svg">
+            <rect x="24" y="45" width="210" height="130" rx="12" fill="var(--svg-node)" stroke="var(--svg-stroke)" stroke-width="1.6"/>
+            <text x="42" y="75" fill="var(--svg-text)" font-size="14" font-weight="800">Legacy SAS Folder</text>
+            <text x="42" y="100" fill="var(--svg-sub)" font-size="12">&bull; 450 .sas scripts</text>
+            <text x="42" y="120" fill="var(--svg-sub)" font-size="12">&bull; .egp Enterprise Guide</text>
+            <text x="42" y="140" fill="var(--svg-sub)" font-size="12">&bull; Production .log files</text>
+            <text x="42" y="160" fill="#fbbf24" font-size="12">&bull; \\corp-nas\*.xlsx</text>
+
+            <line x1="234" y1="110" x2="290" y2="110" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+
+            <rect x="296" y="55" width="200" height="110" rx="12" fill="rgba(45,212,191,0.10)" stroke="#2dd4bf" stroke-width="2"/>
+            <text x="396" y="92" text-anchor="middle" fill="#2dd4bf" font-size="13" font-weight="800">Static Parser &amp;</text>
+            <text x="396" y="112" text-anchor="middle" fill="var(--svg-text)" font-size="14" font-weight="800">DAG Wave Planner</text>
+            <text x="396" y="136" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5">10+ semantic hazard detectors</text>
+
+            <line x1="496" y1="80" x2="555" y2="52" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+            <line x1="496" y1="110" x2="555" y2="110" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrow-teal)"/>
+            <line x1="496" y1="140" x2="555" y2="168" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-violet)"/>
+
+            <rect x="562" y="22" width="245" height="52" rx="10" fill="var(--svg-node)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="578" y="45" fill="#34d399" font-size="12.5" font-weight="800">Tier A: Autonomous Waves</text>
+            <text x="578" y="63" fill="var(--svg-sub)" font-size="11.5">Clean SQL, DATA steps, PROC SORT</text>
+
+            <rect x="562" y="84" width="245" height="52" rx="10" fill="var(--svg-node)" stroke="#fbbf24" stroke-width="1.6"/>
+            <text x="578" y="107" fill="#fbbf24" font-size="12.5" font-weight="800">Tier B: Re-Engineer First</text>
+            <text x="578" y="125" fill="var(--svg-sub)" font-size="11.5">CALL EXECUTE, Monoliths, UNC Excel</text>
+
+            <rect x="562" y="146" width="245" height="52" rx="10" fill="var(--svg-node)" stroke="#fb7185" stroke-width="1.6"/>
+            <text x="578" y="169" fill="#fb7185" font-size="12.5" font-weight="800">Tier C: ML / Workflow Replace</text>
+            <text x="578" y="187" fill="var(--svg-sub)" font-size="11.5">PROC LOGISTIC, MIXED, OS shellouts</text>
+
+            <line x1="807" y1="110" x2="862" y2="110" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+
+            <rect x="868" y="42" width="208" height="136" rx="12" fill="var(--svg-node)" stroke="#2dd4bf" stroke-width="1.8"/>
+            <text x="886" y="72" fill="#2dd4bf" font-size="12" font-weight="800">DAY-1 ARTIFACTS</text>
+            <text x="886" y="98" fill="var(--svg-text)" font-size="12.5">&bull; estate_report.html</text>
+            <text x="886" y="120" fill="var(--svg-text)" font-size="12.5">&bull; wave_plan.json</text>
+            <text x="886" y="142" fill="var(--svg-text)" font-size="12.5">&bull; excel_sync_manifest.yaml</text>
+            <text x="886" y="164" fill="var(--svg-text)" font-size="12.5">&bull; shared/excel_bridge.py</text>
+          </svg>
+        </div>
+        <div class="scene-meta">
+          <div class="meta-box">
+            <div class="meta-title">Why This Matters</div>
+            Zero InfoSec or LLM procurement friction—runs locally on any developer laptop in seconds and produces an executive-ready scoping artifact before a single line of Spark is written.
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">CLI Commands</div>
+            <div class="cmd-box">stratashift discover ./sas_source --html-out estate_report.html
+stratashift excel-bridge ./sas_source --catalog prod_mig</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- SCENE 2 -->
+      <article class="scene" data-scene="2">
+        <div class="scene-header">
+          <div>
+            <div class="scene-num">Scene 2 of 6 &middot; Cross-Functional Coordination</div>
+            <h3>Lineage-Driven Action Engine (Shared Enterprise Ownership)</h3>
+          </div>
+          <span class="pill pill-amber">Personas: Program Mgr &middot; Infra &middot; Governance &middot; Cohort Leads</span>
+        </div>
+        <div class="scene-visual">
+          <svg viewBox="0 0 1100 230" xmlns="http://www.w3.org/2000/svg">
+            <rect x="24" y="34" width="215" height="72" rx="12" fill="var(--svg-node)" stroke="#2dd4bf" stroke-width="1.6"/>
+            <text x="42" y="64" fill="var(--svg-text)" font-size="13.5" font-weight="800">WavePlan DAG</text>
+            <text x="42" y="86" fill="var(--svg-sub)" font-size="12">Transitive downstream impact</text>
+
+            <rect x="24" y="124" width="215" height="72" rx="12" fill="var(--svg-node)" stroke="#38bdf8" stroke-width="1.6"/>
+            <text x="42" y="154" fill="var(--svg-text)" font-size="13.5" font-weight="800">ownership.yaml</text>
+            <text x="42" y="176" fill="var(--svg-sub)" font-size="12">Cohorts, Owners &amp; Freezes</text>
+
+            <line x1="239" y1="70" x2="305" y2="108" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrow-teal)"/>
+            <line x1="239" y1="160" x2="305" y2="122" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrow-teal)"/>
+
+            <rect x="312" y="58" width="215" height="114" rx="12" fill="rgba(251,191,36,0.10)" stroke="#fbbf24" stroke-width="2"/>
+            <text x="419" y="92" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="800">7 DETERMINISTIC RULES</text>
+            <text x="419" y="114" text-anchor="middle" fill="var(--svg-text)" font-size="14" font-weight="800">Lineage Action Engine</text>
+            <text x="419" y="138" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5">Stable ACT-&lt;sha256&gt; IDs</text>
+            <text x="419" y="155" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5">(Zero duplicate tickets)</text>
+
+            <line x1="527" y1="115" x2="578" y2="115" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+
+            <rect x="586" y="20" width="235" height="38" rx="8" fill="var(--svg-node)" stroke="#fb7185"/>
+            <text x="600" y="43" fill="#fb7185" font-size="12" font-weight="700">Infra &rarr; UNC_EXCEL_BRIDGE</text>
+
+            <rect x="586" y="68" width="235" height="38" rx="8" fill="var(--svg-node)" stroke="#fbbf24"/>
+            <text x="600" y="91" fill="#fbbf24" font-size="12" font-weight="700">Arch &rarr; CRITICAL_PATH_MONOLITH</text>
+
+            <rect x="586" y="116" width="235" height="38" rx="8" fill="var(--svg-node)" stroke="#a78bfa"/>
+            <text x="600" y="139" fill="#a78bfa" font-size="12" font-weight="700">Data Sci &rarr; TIER_C_REPLACEMENT</text>
+
+            <rect x="586" y="164" width="235" height="38" rx="8" fill="var(--svg-node)" stroke="#38bdf8"/>
+            <text x="600" y="187" fill="#38bdf8" font-size="12" font-weight="700">Gov/PM &rarr; WAIVER + BLACKOUT</text>
+
+            <line x1="821" y1="115" x2="870" y2="115" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+            <rect x="878" y="34" width="198" height="162" rx="12" fill="var(--svg-node)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="896" y="64" fill="#34d399" font-size="11.5" font-weight="800">EXPORTS &amp; BOARD</text>
+            <text x="896" y="88" fill="var(--svg-text)" font-size="12.5">&bull; Jira Bulk CSV</text>
+            <text x="896" y="109" fill="var(--svg-text)" font-size="12.5">&bull; Azure DevOps CSV</text>
+            <text x="896" y="130" fill="var(--svg-text)" font-size="12.5">&bull; GitHub Issues JSON</text>
+            <text x="896" y="151" fill="var(--svg-text)" font-size="12.5">&bull; Markdown &amp; CSV</text>
+            <text x="896" y="174" fill="#2dd4bf" font-size="12.5" font-weight="700">&bull; Filterable HTML Board</text>
+          </svg>
+        </div>
+        <div class="scene-meta">
+          <div class="meta-box">
+            <div class="meta-title">Not a Jira Clone</div>
+            Instead of forcing a new web app, StrataShift meets teams where they already work—syncing deterministic <code>ACT-*</code> tickets cleanly into Jira/ADO/GitHub while giving executives a zero-server HTML Blocker Board.
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">CLI Command</div>
+            <div class="cmd-box">stratashift actions ./sas_source \
+  --ownership configs/ownership.example.yaml \
+  --out-dir ./actions_out --format all</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- SCENE 3 -->
+      <article class="scene" data-scene="3">
+        <div class="scene-header">
+          <div>
+            <div class="scene-num">Scene 3 of 6 &middot; Mixed-Estate Safety Guardrail</div>
+            <h3>Table Cutover Registry &amp; Pre-Usage Upstream Parity Gate</h3>
+          </div>
+          <span class="pill pill-sky">Persona: Downstream Cohort Migration Lead</span>
+        </div>
+        <div class="scene-visual">
+          <svg viewBox="0 0 1100 220" xmlns="http://www.w3.org/2000/svg">
+            <!-- 4 States -->
+            <rect x="26" y="42" width="215" height="90" rx="12" fill="var(--svg-node)" stroke="#94a3b8" stroke-width="1.8"/>
+            <text x="44" y="68" fill="#cbd5e1" font-size="11.5" font-weight="800">STATE 1</text>
+            <text x="44" y="90" fill="var(--svg-text)" font-size="14" font-weight="800">SAS_HYDRATED</text>
+            <text x="44" y="114" fill="var(--svg-sub)" font-size="11.5">View &rarr; sas_hydrated.*</text>
+
+            <line x1="241" y1="87" x2="294" y2="87" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrow-teal)"/>
+
+            <rect x="302" y="42" width="225" height="90" rx="12" fill="var(--svg-node)" stroke="#fbbf24" stroke-width="1.8"/>
+            <text x="320" y="68" fill="#fbbf24" font-size="11.5" font-weight="800">STATE 2</text>
+            <text x="320" y="90" fill="var(--svg-text)" font-size="14" font-weight="800">MIGRATED_SHADOW</text>
+            <text x="320" y="114" fill="#fbbf24" font-size="11.5">Unproven/Failed &rarr; stays on SAS</text>
+
+            <line x1="527" y1="87" x2="580" y2="87" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+            <rect x="588" y="42" width="225" height="90" rx="12" fill="rgba(56,189,248,0.10)" stroke="#38bdf8" stroke-width="2"/>
+            <text x="606" y="68" fill="#38bdf8" font-size="11.5" font-weight="800">STATE 3</text>
+            <text x="606" y="90" fill="var(--svg-text)" font-size="14" font-weight="800">PARITY_CERTIFIED</text>
+            <text x="606" y="114" fill="#34d399" font-size="11.5">Fresh Cert (&le;24h) &rarr; Databricks</text>
+
+            <line x1="813" y1="87" x2="866" y2="87" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+            <rect x="874" y="42" width="202" height="90" rx="12" fill="rgba(52,211,153,0.12)" stroke="#34d399" stroke-width="2"/>
+            <text x="892" y="68" fill="#34d399" font-size="11.5" font-weight="800">STATE 4</text>
+            <text x="892" y="90" fill="var(--svg-text)" font-size="14" font-weight="800">CUTOVER_ACTIVE</text>
+            <text x="892" y="114" fill="#34d399" font-size="11.5">Prod Databricks (SAS retired)</text>
+
+            <!-- Gate Banner -->
+            <rect x="26" y="156" width="1050" height="44" rx="10" fill="rgba(251,113,133,0.10)" stroke="rgba(251,113,133,0.4)"/>
+            <text x="551" y="183" text-anchor="middle" fill="var(--svg-text)" font-size="12.5" font-weight="700">
+              Pre-Usage Upstream Parity Gate: If an upstream table fails parity or its cert goes stale (&gt;24h), --strict-upstream BLOCKS downstream runs (safe default pins reads to sas_hydrated.*)
+            </text>
+          </svg>
+        </div>
+        <div class="scene-meta">
+          <div class="meta-box">
+            <div class="meta-title">Zero Cascading Drift</div>
+            Eliminates the #1 mixed-estate failure mode: debugging a downstream Wave-2 job for days only to discover an upstream Wave-1 table had silently drifted yesterday.
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">CLI Commands</div>
+            <div class="cmd-box">stratashift registry init ./sas_source --catalog prod_mig
+stratashift registry gate ./sas_source --strict
+stratashift migrate --config migration.yaml --strict-upstream</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- SCENE 4 -->
+      <article class="scene" data-scene="4">
+        <div class="scene-header">
+          <div>
+            <div class="scene-num">Scene 4 of 6 &middot; Real Live Case Study (SAS HMEQ — 5,960 Rows)</div>
+            <h3>Autonomous Parity-Driven Self-Healing: Catching 2 Cells Out of 77,480</h3>
+          </div>
+          <span class="pill pill-violet">Live Proof: Gemini 4 Neon + Hydrogen + DuckDB</span>
+        </div>
+        <div class="scene-visual">
+          <svg viewBox="0 0 1100 245" xmlns="http://www.w3.org/2000/svg">
+            <rect x="24" y="30" width="220" height="175" rx="12" fill="var(--svg-node)" stroke="#a78bfa" stroke-width="1.8"/>
+            <text x="42" y="58" fill="#a78bfa" font-size="11.5" font-weight="800">1. WORKER SWARM</text>
+            <text x="42" y="80" fill="var(--svg-text)" font-size="14" font-weight="800">Gemini 4 Hydrogen</text>
+            <text x="42" y="106" fill="var(--svg-sub)" font-size="12">Migrates Wave 2:</text>
+            <text x="42" y="124" fill="var(--svg-text)" font-size="12" font-weight="700">02_hmeq_feature_eng</text>
+            <text x="42" y="150" fill="var(--svg-sub)" font-size="12">Compiles cleanly.</text>
+            <text x="42" y="170" fill="#fbbf24" font-size="12.5" font-weight="700">Matches 99.997% of cells!</text>
+
+            <line x1="244" y1="115" x2="292" y2="115" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-violet)"/>
+
+            <rect x="300" y="30" width="235" height="175" rx="12" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-width="2"/>
+            <text x="318" y="58" fill="#fb7185" font-size="11.5" font-weight="800">2. DETERMINISTIC JUDGE</text>
+            <text x="318" y="80" fill="var(--svg-text)" font-size="14" font-weight="800">DuckDB 3-Tier Parity</text>
+            <text x="318" y="106" fill="#fb7185" font-size="13" font-weight="800">FAIL: 2 bad cells / 77,480</text>
+            <text x="318" y="130" fill="var(--svg-sub)" font-size="12">&bull; loan_id=2925 (0.9482 vs .9483)</text>
+            <text x="318" y="150" fill="var(--svg-sub)" font-size="12">&bull; loan_id=942  (0.9508 vs .9507)</text>
+            <text x="318" y="176" fill="var(--svg-sub)" font-size="11.5">Escalates exact 2 diffs &rarr;</text>
+
+            <line x1="535" y1="115" x2="583" y2="115" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-violet)"/>
+
+            <rect x="591" y="30" width="245" height="175" rx="12" fill="rgba(167,139,250,0.12)" stroke="#a78bfa" stroke-width="2"/>
+            <text x="609" y="58" fill="#a78bfa" font-size="11.5" font-weight="800">3. FRONTIER ESCALATION</text>
+            <text x="609" y="80" fill="var(--svg-text)" font-size="14" font-weight="800">Gemini 4 Neon (xhigh)</text>
+            <text x="609" y="106" fill="var(--svg-sub)" font-size="12">Diagnoses IEEE 754 float64:</text>
+            <text x="609" y="126" fill="var(--svg-text)" font-size="11.5">np.rint(x*1e4)/1e4 vs Python</text>
+            <text x="609" y="144" fill="var(--svg-text)" font-size="11.5">dtoa round(x,4) at exact</text>
+            <text x="609" y="162" fill="var(--svg-text)" font-size="11.5">half-points 0.94825 &amp; 0.95075.</text>
+            <text x="609" y="184" fill="#2dd4bf" font-size="12" font-weight="700">Patches in 1 escalation!</text>
+
+            <line x1="836" y1="115" x2="884" y2="115" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+            <rect x="892" y="30" width="184" height="175" rx="12" fill="rgba(52,211,153,0.12)" stroke="#34d399" stroke-width="2"/>
+            <text x="910" y="58" fill="#34d399" font-size="11.5" font-weight="800">4. CERTIFIED</text>
+            <text x="910" y="88" fill="#34d399" font-size="24" font-weight="800">100.0%</text>
+            <text x="910" y="114" fill="var(--svg-text)" font-size="12.5" font-weight="700">77,480 / 77,480</text>
+            <text x="910" y="134" fill="var(--svg-sub)" font-size="12">0 mismatched cells</text>
+            <text x="910" y="162" fill="var(--svg-sub)" font-size="11">SHA-256 Sealed:</text>
+            <text x="910" y="180" fill="#2dd4bf" font-size="11.5" font-weight="700">4e72ffc277cf345a</text>
+          </svg>
+        </div>
+        <div class="scene-meta">
+          <div class="meta-box">
+            <div class="meta-title">Why Tiered Orchestration Wins</div>
+            In our live head-to-head benchmark, homogeneous <code>gemini-3.8-flash</code> burned <strong>$2.30</strong> across 19 attempts and failed this 2-cell trap; tiered <code>Neon + Hydrogen</code> solved it in 1 escalation for <strong>~$0.38</strong>.
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">Reproduce Live</div>
+            <div class="cmd-box">python benchmarks/public_proof/run_public_proof.py \
+  --suite hmeq --write-results benchmarks/RESULTS.md</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- SCENE 5 -->
+      <article class="scene" data-scene="5">
+        <div class="scene-header">
+          <div>
+            <div class="scene-num">Scene 5 of 6 &middot; Zero-Egress Lakehouse Security</div>
+            <h3>Databricks Unity Catalog Pushdown Parity &amp; Signed Waivers</h3>
+          </div>
+          <span class="pill pill-emerald">Live Proof: Databricks Free Edition SQL Warehouse</span>
+        </div>
+        <div class="scene-visual">
+          <svg viewBox="0 0 1100 230" xmlns="http://www.w3.org/2000/svg">
+            <!-- Left: Runner -->
+            <rect x="24" y="48" width="240" height="134" rx="12" fill="var(--svg-node)" stroke="#2dd4bf" stroke-width="1.8"/>
+            <text x="42" y="76" fill="#2dd4bf" font-size="11.5" font-weight="800">BUILD RUNNER / CLI</text>
+            <text x="42" y="100" fill="var(--svg-text)" font-size="14" font-weight="800">stratashift verify-uc</text>
+            <text x="42" y="124" fill="var(--svg-sub)" font-size="12">Sends SQL only via REST</text>
+            <text x="42" y="144" fill="var(--svg-sub)" font-size="12">Receives counts + BIT_XOR</text>
+            <text x="42" y="164" fill="#34d399" font-size="12" font-weight="700">Zero raw PII/PHI rows</text>
+
+            <!-- VPC Boundary -->
+            <rect x="360" y="16" width="716" height="198" rx="16" fill="rgba(52,211,153,0.06)" stroke="#34d399" stroke-width="2" stroke-dasharray="7 5"/>
+            <text x="380" y="40" fill="#34d399" font-size="12" font-weight="800" letter-spacing="0.8">CORPORATE DATABRICKS VPC (ZERO RAW DATA EGRESS)</text>
+
+            <!-- Arrows across VPC -->
+            <line x1="264" y1="92" x2="386" y2="92" stroke="#2dd4bf" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+            <text x="325" y="82" text-anchor="middle" fill="#2dd4bf" font-size="11" font-weight="700">SQL only</text>
+
+            <line x1="392" y1="146" x2="270" y2="146" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+            <text x="328" y="165" text-anchor="middle" fill="#34d399" font-size="11" font-weight="700">Hashes + Redacted</text>
+
+            <!-- Inside VPC -->
+            <rect x="394" y="58" width="290" height="134" rx="12" fill="var(--svg-node)" stroke="#38bdf8" stroke-width="1.8"/>
+            <text x="412" y="84" fill="#38bdf8" font-size="11.5" font-weight="800">SERVERLESS SQL WAREHOUSE</text>
+            <text x="412" y="108" fill="var(--svg-text)" font-size="12.5">&bull; Tier 1: information_schema diff</text>
+            <text x="412" y="130" fill="var(--svg-text)" font-size="12.5">&bull; Tier 2: COUNT / NULL / SUM / AVG</text>
+            <text x="412" y="152" fill="var(--svg-text)" font-size="12.5">&bull; Tier 3A: FULL OUTER JOIN (SHA2 keys)</text>
+            <text x="412" y="174" fill="#2dd4bf" font-size="12.5" font-weight="700">&bull; Tier 3B: BIT_XOR(XXHASH64(*))</text>
+
+            <line x1="684" y1="125" x2="734" y2="125" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+            <rect x="742" y="58" width="312" height="134" rx="12" fill="var(--svg-node)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="760" y="84" fill="#34d399" font-size="11.5" font-weight="800">UNITY CATALOG DELTA TABLES</text>
+            <text x="760" y="110" fill="var(--svg-text)" font-size="12.5">Legacy: hmeq_portfolio_legacy</text>
+            <text x="760" y="132" fill="var(--svg-text)" font-size="12.5">Target: hmeq_portfolio_target</text>
+            <text x="760" y="158" fill="#34d399" font-size="12" font-weight="700">Live Match: BIT_XOR -1131667778389319557</text>
+            <text x="760" y="178" fill="#fb7185" font-size="12">Live Drift (+125): Caught &amp; FAILED</text>
+          </svg>
+        </div>
+        <div class="scene-meta">
+          <div class="meta-box">
+            <div class="meta-title">Bug-for-Bug vs. Fix-Forward Waivers</div>
+            Default is 100% exact parity. When a genuine legacy SAS bug is discovered (e.g., silent <code>LENGTH</code> truncation), governance signs an entry in <code>parity_waivers.yaml</code> that is hashed directly into the certificate.
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">CLI Command</div>
+            <div class="cmd-box">stratashift verify-uc \
+  workspace.stratashift_proof.hmeq_portfolio_legacy \
+  workspace.stratashift_proof.hmeq_portfolio_target \
+  --keys job_category,ltv_band --columns loan_count,total_loan_volume \
+  --numeric loan_count,total_loan_volume --out cert_uc.json</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- SCENE 6 -->
+      <article class="scene" data-scene="6">
+        <div class="scene-header">
+          <div>
+            <div class="scene-num">Scene 6 of 6 &middot; Zero-Rewrite Production Cutover</div>
+            <h3>Atomic Unity Catalog View Flip &amp; Serverless Asset Bundle</h3>
+          </div>
+          <span class="pill pill-emerald">Live Proof: View Flipped on Databricks Free Edition</span>
+        </div>
+        <div class="scene-visual">
+          <svg viewBox="0 0 1100 225" xmlns="http://www.w3.org/2000/svg">
+            <rect x="24" y="48" width="250" height="128" rx="12" fill="var(--svg-node)" stroke="#38bdf8" stroke-width="1.8"/>
+            <text x="42" y="76" fill="#38bdf8" font-size="11.5" font-weight="800">DOWNSTREAM CONSUMERS</text>
+            <text x="42" y="100" fill="var(--svg-text)" font-size="13.5" font-weight="800">BI &middot; ML &middot; Later Cohorts</text>
+            <text x="42" y="124" fill="var(--svg-sub)" font-size="12">Always query the stable view:</text>
+            <text x="42" y="148" fill="#2dd4bf" font-size="11.5" font-weight="700">mig_routing.gold_hmeq_summary</text>
+            <text x="42" y="166" fill="var(--svg-sub)" font-size="11">(Zero downstream rewrites)</text>
+
+            <line x1="274" y1="112" x2="348" y2="112" stroke="#2dd4bf" stroke-width="2.4" marker-end="url(#arrow-teal)"/>
+
+            <rect x="356" y="44" width="275" height="136" rx="14" fill="rgba(45,212,191,0.10)" stroke="#2dd4bf" stroke-width="2.2"/>
+            <text x="493" y="74" text-anchor="middle" fill="#2dd4bf" font-size="11.5" font-weight="800">ATOMIC SWITCHBOARD</text>
+            <text x="493" y="98" text-anchor="middle" fill="var(--svg-text)" font-size="14.5" font-weight="800">CREATE OR REPLACE VIEW</text>
+            <text x="493" y="124" text-anchor="middle" fill="var(--svg-sub)" font-size="12">Driven by TableCutoverRegistry</text>
+            <text x="493" y="146" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">Flipped live in 14s on Free Edition</text>
+            <text x="493" y="166" text-anchor="middle" fill="var(--svg-sub)" font-size="11">Instant rollback if needed</text>
+
+            <!-- Dashed old route -->
+            <path d="M 631 85 L 748 56" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 5"/>
+            <rect x="756" y="22" width="318" height="72" rx="12" fill="var(--svg-node)" stroke="#64748b" stroke-dasharray="4 4"/>
+            <text x="774" y="50" fill="#94a3b8" font-size="12" font-weight="700">BEFORE (SAS_HYDRATED)</text>
+            <text x="774" y="74" fill="var(--svg-sub)" font-size="12">workspace.stratashift_proof.hmeq_portfolio_legacy</text>
+
+            <!-- Solid active route -->
+            <path d="M 631 138 L 748 164" fill="none" stroke="#34d399" stroke-width="3" marker-end="url(#arrow-emerald)"/>
+            <rect x="756" y="122" width="318" height="82" rx="12" fill="rgba(52,211,153,0.12)" stroke="#34d399" stroke-width="2.2"/>
+            <text x="774" y="148" fill="#34d399" font-size="12" font-weight="800">AFTER (PARITY_CERTIFIED / CUTOVER)</text>
+            <text x="774" y="170" fill="var(--svg-text)" font-size="12" font-weight="700">workspace.stratashift_proof.hmeq_portfolio_target</text>
+            <text x="774" y="191" fill="#34d399" font-size="11.5">24 live rows verified &middot; Serverless DAB ready</text>
+          </svg>
+        </div>
+        <div class="scene-meta">
+          <div class="meta-box">
+            <div class="meta-title">Safe Enterprise Cutover</div>
+            Promotion to <code>CUTOVER_ACTIVE</code> is guarded—StrataShift refuses to promote a table without a passing <code>ParityCertificate</code> unless explicitly overridden with <code>--force</code>.
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">CLI Commands</div>
+            <div class="cmd-box">stratashift registry promote gold.hmeq_portfolio_summary --state cutover_active
+stratashift registry routing-views --execute</div>
+          </div>
+        </div>
+      </article>
+
+    </div>
+
+    <div class="sb-footer-nav" id="sb-footer-nav">
+      <button class="btn" id="sb-prev">&larr; Previous Scene</button>
+      <span class="muted" id="sb-counter" style="font-size:13px;font-weight:700">Scene 1 of 6</span>
+      <button class="btn btn-primary" id="sb-next">Next Scene &rarr;</button>
+    </div>
+  </section>
+
+  <!-- 4. LEVEL OF PROOF -->
+  <section id="proof">
+    <div class="section-eyebrow">04 &middot; Level of Proof</div>
+    <h2>Verified Evidence Matrix (Live Cloud, Live LLM &amp; Live CI)</h2>
+    <p class="lead">
+      Every metric below is backed by real executions—not dry-run mocks—including an honest look at where a cheaper homogeneous model failed and what remains for <code>v0.4+</code>.
+    </p>
+
+    <div class="bench-grid">
+      <div class="card">
+        <div class="pill pill-violet" style="margin-bottom:10px">Live Multi-Model Benchmark &middot; SAS HMEQ (5,960 Rows, 173,056 Cells)</div>
+        <h3>Tiered Frontier Escalation vs. Homogeneous Smaller Model</h3>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span>Gemini 4 Neon + Hydrogen (Tiered)</span>
+            <span style="color:var(--emerald)">100.0% Parity (4/4) &middot; ~$0.38 (Waves 2&ndash;3)</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:100%;background:linear-gradient(90deg,var(--teal),var(--emerald))"></div>
+          </div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span>Gemini 3.8 Flash (Homogeneous)</span>
+            <span style="color:var(--amber)">50.0% Parity (2/4) &middot; $2.30 (19 attempts, 39m)</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:50%;background:linear-gradient(90deg,var(--amber),var(--rose))"></div>
+          </div>
+        </div>
+        <p class="muted" style="font-size:13px;margin:14px 0 0">
+          <strong>Key Proof Point:</strong> Running a cheaper per-token model without frontier escalation actually cost <strong>~4&times; more</strong>
+          and took <strong>~5&times; longer</strong> while still failing the 2-cell IEEE 754 rounding trap—proving both tiered orchestration economics and why the deterministic DuckDB judge is non-negotiable.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="pill pill-amber" style="margin-bottom:10px">Transparent Scope Boundaries</div>
+        <h3>Honest Gaps Remaining for <code>v0.4.0+</code></h3>
+        <ul style="margin:10px 0 0;padding-left:18px;font-size:13.5px;color:var(--text-secondary)">
+          <li style="margin-bottom:8px"><strong>Multi-Day Shadow Dual-Run Tracker:</strong> Automated 14-business-day + month-end cutover readiness gate (<code>stratashift shadow</code>).</li>
+          <li style="margin-bottom:8px"><strong>Tier-C Statistical Parity:</strong> Distribution/KS-test/AUC tolerance bands for <code>PROC LOGISTIC</code> &amp; <code>PROC MIXED</code>.</li>
+          <li style="margin-bottom:8px"><strong>Expanded SAS Trap Corpus:</strong> Grow from 31 tests to 50+ standalone public traps + Claude/OpenAI live benchmark rows.</li>
+          <li><strong>PyPI Publishing Toggle:</strong> Flip <code>ENABLE_PYPI_PUBLISH=true</code> after configuring PyPI Trusted Publishing.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Capability</th>
+            <th>Proof Tier</th>
+            <th>Verified Environment &amp; Exact Evidence</th>
+            <th>Verdict</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Zero-Egress Databricks UC Parity (<code>verify-uc</code>)</strong></td>
+            <td><span class="pill pill-emerald">LIVE CLOUD</span></td>
+            <td>Databricks Free Edition Serverless SQL Warehouse (<code>6a3f38bf69a60fb8</code>). Exact match passed (<code>BIT_XOR -1131667778389319557</code>, cert <code>e8c7448b77934323</code>); injected +125.0 drift failed cleanly with SHA-256 redacted keys.</td>
+            <td><span class="pill pill-emerald">PROVEN</span></td>
+          </tr>
+          <tr>
+            <td><strong>Zero-Rewrite UC Routing View Flip</strong></td>
+            <td><span class="pill pill-emerald">LIVE CLOUD</span></td>
+            <td><code>workspace.stratashift_routing.gold_hmeq_portfolio_summary</code> created on <code>hmeq_portfolio_legacy</code>, then atomically flipped to <code>hmeq_portfolio_target</code> (24 live rows) in 14s after passing cert.</td>
+            <td><span class="pill pill-emerald">PROVEN</span></td>
+          </tr>
+          <tr>
+            <td><strong>Multi-Model SAS HMEQ Live Migration</strong></td>
+            <td><span class="pill pill-violet">LIVE LLM</span></td>
+            <td>5,960 real rows, 173,056 cells: <code>gemini-4-neon/hydrogen</code> hit <strong>100.0% (4/4)</strong>; <code>gemini-3.8-flash</code> hit <strong>50.0% (2/4)</strong> and was safely blocked on 2 bad cells + syntax error.</td>
+            <td><span class="pill pill-emerald">PROVEN</span></td>
+          </tr>
+          <tr>
+            <td><strong>Real PySpark Execution &amp; <code>sas_compat</code></strong></td>
+            <td><span class="pill pill-sky">LIVE PYSPARK CI</span></td>
+            <td>GitHub Actions Ubuntu + Java 17 + PySpark running real <code>SparkSession</code> tests on all Catalyst primitives and <code>execution_mode="pyspark_local"</code>. Both <code>v0.2.0</code> &amp; <code>v0.3.0</code> CI + Releases passed.</td>
+            <td><span class="pill pill-emerald">PROVEN</span></td>
+          </tr>
+          <tr>
+            <td><strong>Untouched Clinical SAS Discovery (PhUSE)</strong></td>
+            <td><span class="pill pill-teal">REAL PUBLIC DATA</span></td>
+            <td>Parsed 2,454 LOC of <code>phuse-org/phuse-scripts</code> + binary <code>.xpt</code> files (<code>adsl.xpt</code>, <code>adae.xpt</code>); detected 25 SAS&rarr;Spark hazards with 0 false-positive DAG edges.</td>
+            <td><span class="pill pill-emerald">PROVEN</span></td>
+          </tr>
+          <tr>
+            <td><strong>DuckDB Parity, Waivers &amp; Action Engine</strong></td>
+            <td><span class="pill pill-teal">AUTOMATED</span></td>
+            <td>31 total tests (29 local + 2 PySpark CI), 0 <code>ruff</code> warnings across DuckDB/Python equivalence, signed waivers, table lifecycle, upstream parity gate, 5 ticket exporters &amp; HTML Blocker Board.</td>
+            <td><span class="pill pill-emerald">PROVEN</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 5. ARTIFACTS & LINKS -->
+  <section id="artifacts">
+    <div class="section-eyebrow">05 &middot; Direct Links</div>
+    <h2>Live Proof Artifacts, Dashboards &amp; Core Modules</h2>
+    <p class="lead">Every evidence artifact, interactive dashboard, config template, and core source module is linked directly below.</p>
+
+    <div class="group-title">Live Proof Evidence &amp; Interactive HTML Dashboards</div>
+    <div class="link-grid">
+      <a class="link-card" href="https://github.com/phil-sprawls/stratashift" target="_blank">
+        <div class="link-card-title"><span>GitHub Repository &amp; Releases</span><span class="pill pill-emerald">v0.3.0</span></div>
+        <div class="link-card-desc">Public repo, GitHub Actions CI (Python 3.11&ndash;3.13 + Java 17 PySpark), and tagged releases.</div>
+        <div class="link-path">github.com/phil-sprawls/stratashift</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/benchmarks/RESULTS.md">
+        <div class="link-card-title"><span>Multi-Model &amp; Live UC Benchmark Table</span><span class="pill pill-violet">LIVE</span></div>
+        <div class="link-card-desc">Full HMEQ comparison (Neon/Hydrogen vs. Flash 3.8), IEEE 754 case study &amp; UC view proof.</div>
+        <div class="link-path">benchmarks/RESULTS.md</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/benchmarks/public_proof/artifacts/sas_hmeq/migrated_output/migration_report.html">
+        <div class="link-card-title"><span>Live Gemini 4 HMEQ HTML Scorecard</span><span class="pill pill-emerald">100%</span></div>
+        <div class="link-card-desc">Executive dark-mode scorecard for the 5,960-row / 173,056-cell live benchmark.</div>
+        <div class="link-path">artifacts/sas_hmeq/.../migration_report.html</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/docs/lineage_explorer_demo.html">
+        <div class="link-card-title"><span>Interactive Lineage Explorer &amp; Blocker Board</span><span class="pill pill-amber">SEARCH + TRACE</span></div>
+        <div class="link-card-desc">Search any script or table, inspect live status, and trace upstream/downstream dependencies visually.</div>
+        <div class="link-path">docs/lineage_explorer_demo.html</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/benchmarks/public_proof/artifacts/databricks_uc_proof/cert_uc_pass.json">
+        <div class="link-card-title"><span>Databricks UC Certificate (PASS)</span><span class="pill pill-emerald">SHA-256</span></div>
+        <div class="link-card-desc">Live zero-egress Unity Catalog exact parity proof (BIT_XOR -1131667778389319557).</div>
+        <div class="link-path">artifacts/databricks_uc_proof/cert_uc_pass.json</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/benchmarks/public_proof/artifacts/databricks_uc_proof/cert_uc_fail.json">
+        <div class="link-card-title"><span>Databricks UC Certificate (Drift FAIL)</span><span class="pill pill-rose">DRIFT</span></div>
+        <div class="link-card-desc">Live zero-egress proof catching +125.0 single-cell drift with SHA-256 redacted keys.</div>
+        <div class="link-path">artifacts/databricks_uc_proof/cert_uc_fail.json</div>
+      </a>
+    </div>
+
+    <div class="group-title">Strategy, Playbooks &amp; Governance Templates</div>
+    <div class="link-grid">
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity-cli/brain/8e576026-9ff2-4db4-a9a2-b23a13ed74e3/stratashift_roadmap_launch_plan.md">
+        <div class="link-card-title"><span>Principal PM Roadmap &amp; Launch Plan</span><span class="pill pill-sky">APPROVED</span></div>
+        <div class="link-card-desc">Full v0.2&ndash;v1.0 roadmap, OSS GTM launch playbook, KPIs &amp; IP hygiene guardrails.</div>
+        <div class="link-path">stratashift_roadmap_launch_plan.md</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/docs/ENTERPRISE_HANDOFF.md">
+        <div class="link-card-title"><span>Enterprise Deployment Playbook</span><span class="pill pill-teal">RUNBOOK</span></div>
+        <div class="link-card-desc">7-step Day-1 pilot runbook for InfoSec, Platform &amp; Data Governance handoff.</div>
+        <div class="link-path">docs/ENTERPRISE_HANDOFF.md</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/README.md">
+        <div class="link-card-title"><span>README, AGENTS.md &amp; SECURITY.md</span><span class="pill pill-teal">OSS DOCS</span></div>
+        <div class="link-card-desc">Model-agnostic quickstart, zero-egress security policy, and coding-agent operating guide.</div>
+        <div class="link-path">README.md</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/configs/ownership.example.yaml">
+        <div class="link-card-title"><span>Ownership &amp; Cohort Overlay Template</span><span class="pill pill-amber">CONFIG</span></div>
+        <div class="link-card-desc">Maps path globs &amp; SAS libnames to cohorts, owners, and blackout freeze windows.</div>
+        <div class="link-path">configs/ownership.example.yaml</div>
+      </a>
+    </div>
+
+    <div class="group-title">Core Engineering Modules</div>
+    <div class="link-grid">
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/src/stratashift/governance/table_registry.py">
+        <div class="link-card-title"><span>Table Cutover Registry &amp; UC Views</span><span class="pill pill-sky">v0.3.0</span></div>
+        <div class="link-card-desc">Lifecycle state machine, Pre-Usage Parity Gate &amp; atomic CREATE OR REPLACE VIEW sync.</div>
+        <div class="link-path">src/stratashift/governance/table_registry.py</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/src/stratashift/governance/action_engine.py">
+        <div class="link-card-title"><span>Lineage Action Engine &amp; Exporters</span><span class="pill pill-amber">v0.3.0</span></div>
+        <div class="link-card-desc">7 deterministic rules, Jira/ADO/GitHub/CSV exporters &amp; interactive HTML Blocker Board.</div>
+        <div class="link-path">src/stratashift/governance/action_engine.py</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/src/stratashift/parity/duckdb_engine.py">
+        <div class="link-card-title"><span>DuckDB 3-Tier Parity Engine</span><span class="pill pill-emerald">PARITY</span></div>
+        <div class="link-card-desc">Vectorized local schema, profile, row/cell reconciliation, waivers &amp; SHA-256 checksums.</div>
+        <div class="link-path">src/stratashift/parity/duckdb_engine.py</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/src/stratashift/parity/spark_parity.py">
+        <div class="link-card-title"><span>Zero-Egress Databricks SQL Parity</span><span class="pill pill-emerald">UC LIVE</span></div>
+        <div class="link-card-desc">Databricks SQL Statement Execution API client + auto-warehouse discovery + UC certs.</div>
+        <div class="link-path">src/stratashift/parity/spark_parity.py</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/src/stratashift/compat/pyspark_sas.py">
+        <div class="link-card-title"><span>Verified PySpark sas_compat Library</span><span class="pill pill-teal">PRIMITIVES</span></div>
+        <div class="link-card-desc">Catalyst-native INTCK/INTNX, NODUPKEY, SAS missing guards, MERGE &amp; PROC FORMAT.</div>
+        <div class="link-path">src/stratashift/compat/pyspark_sas.py</div>
+      </a>
+      <a class="link-card" href="file:///C:/Users/user/.gemini/antigravity/scratch/stratashift/src/stratashift/cli.py">
+        <div class="link-card-title"><span>Unified StrataShift CLI</span><span class="pill pill-violet">CLI</span></div>
+        <div class="link-card-desc"><code>discover</code>, <code>excel-bridge</code>, <code>actions</code>, <code>registry</code>, <code>migrate</code>, <code>verify</code>, <code>verify-uc</code>, <code>mcp-serve</code>.</div>
+        <div class="link-path">src/stratashift/cli.py</div>
+      </a>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  // Theme toggle
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("theme-toggle");
+  themeBtn.addEventListener("click", () => {
+    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    themeBtn.textContent = next === "dark" ? "Light Mode" : "Dark Mode";
+  });
+
+  // Interactive Architecture Stage Selector
+  const stages = {
+    1: {
+      badge: "STAGE 1 \u00b7 100% DETERMINISTIC",
+      title: "Discovery, Hazard Triage & Excel/UNC Decoupling",
+      body: "Statically parses legacy .sas, .egp, and companion .log files with zero API keys. Detects 10+ SAS\u2192Spark semantic traps, classifies every script into Tier A/B/C, maps network-drive Excel paths to Unity Catalog Volumes, and emits a shareable HTML Estate Assessment Report.",
+      cmd: "stratashift discover ./sas_source --html-out estate_report.html\nstratashift excel-bridge ./sas_source --catalog prod_mig"
+    },
+    2: {
+      badge: "STAGE 2 \u00b7 MIXED-ESTATE CONTROL PLANE (v0.3.0)",
+      title: "Table Cutover Registry, Pre-Usage Gate & Lineage Action Engine",
+      body: "Tracks every SAS table across sas_hydrated \u2192 migrated_shadow \u2192 parity_certified \u2192 cutover_active, gates downstream waves against stale/unproven upstream tables, and auto-emits deterministic cross-functional action items (Jira, ADO, GitHub, CSV & HTML Blocker Board).",
+      cmd: "stratashift registry init ./sas_source --catalog prod_mig\nstratashift actions ./sas_source --ownership configs/ownership.example.yaml"
+    },
+    3: {
+      badge: "STAGE 3 \u00b7 VERIFIED PRIMITIVES + PLUGGABLE AI",
+      title: "Hybrid Conversion & Autonomous Self-Healing",
+      body: "Combines verified Catalyst PySpark primitives (stratashift.compat.pyspark_sas) with tiered AI translation (fast worker swarm + frontier escalation debugger). Works with Gemini, Anthropic/OpenAI Enterprise AI Gateways, or interactive coding agents via CLI/MCP.",
+      cmd: "stratashift migrate --config migration.yaml --max-workers 6 --strict-upstream"
+    },
+    4: {
+      badge: "STAGE 4 \u00b7 100% DETERMINISTIC PARITY JUDGE",
+      title: "3-Tier Parity Engine (DuckDB Local + Zero-Egress Databricks SQL)",
+      body: "Verifies Tier 1 (Schema/Types), Tier 2 (Volume & Statistical Aggregates), and Tier 3 (Key-Aligned Row/Cell Reconciliation + SHA-256 / BIT_XOR(XXHASH64) checksums). Runs locally in DuckDB or inside your Databricks VPC with zero raw row egress.",
+      cmd: "stratashift verify legacy.csv target.csv --keys id --out cert.json\nstratashift verify-uc cat.sch.leg cat.sch.tgt --keys id --columns amt --numeric amt"
+    },
+    5: {
+      badge: "STAGE 5 \u00b7 ZERO-REWRITE PRODUCTION CUTOVER",
+      title: "Atomic Unity Catalog View Flip & Serverless Asset Bundles",
+      body: "Promotes parity-certified tables and executes CREATE OR REPLACE VIEW statements so downstream BI, ML, and cohort pipelines flip atomically from SAS-hydrated mirrors to native Databricks Delta tables with zero downstream code changes.",
+      cmd: "stratashift registry promote silver.customers_clean --state cutover_active\nstratashift registry routing-views --execute"
+    }
+  };
+
+  document.querySelectorAll(".arch-node").forEach(node => {
+    node.addEventListener("click", () => {
+      const id = node.getAttribute("data-stage");
+      const s = stages[id];
+      if (!s) return;
+      document.getElementById("ad-badge").textContent = s.badge;
+      document.getElementById("ad-title").textContent = s.title;
+      document.getElementById("ad-body").textContent = s.body;
+      document.getElementById("ad-cmd").textContent = s.cmd;
+    });
+  });
+
+  // Interactive 6-Scene Storyboard
+  let currentScene = 1;
+  const totalScenes = 6;
+  const container = document.getElementById("storyboard-container");
+  const tabs = document.querySelectorAll(".sb-tab");
+  const scenes = document.querySelectorAll(".scene");
+  const counter = document.getElementById("sb-counter");
+  const toggleAllBtn = document.getElementById("toggle-all-scenes");
+
+  function setScene(n) {
+    currentScene = Math.max(1, Math.min(totalScenes, n));
+    container.classList.remove("storyboard-all");
+    toggleAllBtn.textContent = "Show All 6 Scenes";
+    tabs.forEach(t => t.classList.toggle("active", Number(t.dataset.scene) === currentScene));
+    scenes.forEach(s => s.classList.toggle("active", Number(s.dataset.scene) === currentScene));
+    counter.textContent = `Scene ${currentScene} of ${totalScenes}`;
+  }
+
+  tabs.forEach(t => t.addEventListener("click", () => setScene(Number(t.dataset.scene))));
+  document.getElementById("sb-prev").addEventListener("click", () => setScene(currentScene - 1));
+  document.getElementById("sb-next").addEventListener("click", () => setScene(currentScene + 1));
+
+  toggleAllBtn.addEventListener("click", () => {
+    const isAll = container.classList.toggle("storyboard-all");
+    toggleAllBtn.textContent = isAll ? "Interactive Single-Scene View" : "Show All 6 Scenes";
+  });
+
+  document.addEventListener("keydown", e => {
+    if (container.classList.contains("storyboard-all")) return;
+    if (e.key === "ArrowRight") setScene(currentScene + 1);
+    if (e.key === "ArrowLeft") setScene(currentScene - 1);
+  });
+</script>
+</body>
+</html>

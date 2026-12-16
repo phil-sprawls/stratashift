@@ -12,6 +12,7 @@ import pytest
 from stratashift.governance import (
     LineageActionEngine,
     TableCutoverRegistry,
+    build_lineage_graph_data,
     export_actions_ado_csv,
     export_actions_csv,
     export_actions_github_json,
@@ -205,6 +206,79 @@ def test_lineage_action_engine_exporters_and_html_board(tmp_path: Path) -> None:
     assert "stratashift-action-id:" in gh_data["issues"][0]["body"]
     assert md_p.exists() and "Action Ledger" in md_p.read_text(encoding="utf-8")
     html_txt = html_p.read_text(encoding="utf-8")
-    assert "StrataShift Lineage &amp; Cross-Functional Blocker Board" in html_txt
+    assert "StrataShift Lineage Explorer &amp; Action Control Plane" in html_txt
     assert "Mixed-Estate Table Cutover Registry" in html_txt
-    assert "applyFilters" in html_txt
+    assert "LINEAGE_DATA" in html_txt
+    assert "applyActionFilters" in html_txt
+
+
+def test_lineage_explorer_graph_traces_scripts_tables_and_statuses(tmp_path: Path) -> None:
+    src_dir = REPO_ROOT / "examples" / "sas_to_databricks" / "sas_source"
+    units = registry.get_source("sas").discover(src_dir)
+    plan = DAGWavePlanner().build_plan(
+        project_name="credit-risk-lineage",
+        source_platform="sas",
+        target_platform="databricks",
+        units=units,
+    )
+    store = StateStore(tmp_path / "state.db")
+    store.save_wave_plan(plan)
+    store.update_unit_status("01_ingest_customers", UnitStatus.PARITY_VERIFIED)
+    store.update_unit_status("02_tx_aggregation", UnitStatus.FAILED, last_error="missing rows")
+
+    reg = TableCutoverRegistry(store, catalog="acme_prod")
+    reg.seed_from_wave_plan(plan)
+    reg.record_parity_result(
+        legacy_name="silver.customers_clean",
+        certificate=ParityCertificate(
+            certificate_id="cert_cust_ok",
+            unit_id="01_ingest_customers",
+            dataset_name="customers_clean",
+            passed=True,
+            overall_score=1.0,
+        ),
+    )
+    reg.promote_table("silver.customers_clean", TableCutoverState.CUTOVER_ACTIVE)
+    reg.record_parity_result(
+        legacy_name="silver.tx_summary",
+        certificate=ParityCertificate(
+            certificate_id="cert_tx_fail",
+            unit_id="02_tx_aggregation",
+            dataset_name="tx_summary",
+            passed=False,
+            overall_score=0.90,
+        ),
+    )
+
+    actions = LineageActionEngine(state=store, table_registry=reg).generate_actions(plan)
+    graph = build_lineage_graph_data(
+        plan,
+        actions,
+        registry_entries=store.list_table_entries(),
+        state=store,
+    )
+    nodes_by_id = {n["id"]: n for n in graph["nodes"]}
+    assert nodes_by_id["script:01_ingest_customers"]["status"] == "parity_verified"
+    assert nodes_by_id["script:02_tx_aggregation"]["status"] == "failed"
+    assert nodes_by_id["table:silver.customers_clean"]["status"] == "cutover_active"
+    assert nodes_by_id["table:silver.tx_summary"]["status"] == "migrated_shadow"
+
+    # Verify directed table->script->table lineage path into 03_risk_scoring -> gold executive summary
+    edge_pairs = {(e["source"], e["target"]) for e in graph["edges"]}
+    assert ("script:01_ingest_customers", "table:silver.customers_clean") in edge_pairs
+    assert ("table:silver.customers_clean", "script:03_risk_scoring") in edge_pairs
+    assert ("script:03_risk_scoring", "table:silver.customer_risk_scores") in edge_pairs
+    assert ("table:silver.customer_risk_scores", "script:04_executive_summary") in edge_pairs
+    assert ("script:04_executive_summary", "table:gold.executive_risk_summary") in edge_pairs
+
+    board = generate_action_board_html(
+        plan,
+        actions,
+        tmp_path / "credit_lineage_board.html",
+        registry_entries=store.list_table_entries(),
+        state=store,
+    )
+    text = board.read_text(encoding="utf-8")
+    assert "silver.customers_clean" in text
+    assert "cutover_active" in text
+    assert "migrated_shadow" in text
