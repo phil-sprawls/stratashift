@@ -15,7 +15,19 @@ from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
 from stratashift.config import MigrationConfig, ParityConfig, load_local_env
-from stratashift.models import MigrationDisposition, UnitStatus
+from stratashift.governance import (
+    LineageActionEngine,
+    TableCutoverRegistry,
+    export_actions_ado_csv,
+    export_actions_csv,
+    export_actions_github_json,
+    export_actions_jira_csv,
+    export_actions_markdown,
+    generate_action_board_html,
+    load_ownership_overlay,
+    sync_uc_routing_views,
+)
+from stratashift.models import MigrationDisposition, TableCutoverState, UnitStatus
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.plugins import DAGWavePlanner, registry
@@ -136,9 +148,14 @@ def migrate(
         help="With --dry-run, inject a realistic SAS MERGE/NODUPKEY bug on attempt 1 to showcase autonomous Hydrogen repair.",
     ),
     resume: bool = typer.Option(False, "--resume", help="Resume from SQLite checkpoint, skipping parity-verified units."),
-    max_workers: int | None = typer.Option(None, "--max-workers", "-w", help="Override max concurrent Hydrogen workers."),
+    strict_upstream: bool = typer.Option(
+        False,
+        "--strict-upstream",
+        help="Block downstream units if any migrated upstream table lacks a fresh passing ParityCertificate.",
+    ),
+    max_workers: int | None = typer.Option(None, "--max-workers", "-w", help="Override max concurrent worker subagents."),
 ) -> None:
-    """Run autonomous end-to-end migration orchestrated by Gemini 4 Neon + Hydrogen swarms."""
+    """Run end-to-end wave migration with deterministic 3-tier parity certification."""
     cfg = _load_config(config)
     if dry_run:
         cfg.models.dry_run = True
@@ -184,7 +201,9 @@ def migrate(
         on_progress=lambda msg: console.print(msg),
     )
 
-    metrics = asyncio.run(orchestrator.run_migration(plan, resume=resume))
+    metrics = asyncio.run(
+        orchestrator.run_migration(plan, resume=resume, strict_upstream=strict_upstream)
+    )
 
     reporter = ReportGenerator(state)
     md_path = reporter.generate_markdown(cfg.output_dir / "migration_report.md")
@@ -405,6 +424,203 @@ def report(
     md = gen.generate_markdown(out_dir / "migration_report.md")
     html_file = gen.generate_html(out_dir / "migration_report.html")
     console.print(f"[green]Generated reports:[/green]\n  - {md}\n  - {html_file}")
+
+
+# ---------------------------------------------------------------------------
+# v0.3.0 Mixed-Estate Control Plane Commands (`registry` & `actions`)
+# ---------------------------------------------------------------------------
+
+registry_app = typer.Typer(
+    name="registry",
+    help="Manage the Mixed-Estate Table Cutover Registry, Pre-Usage Parity Gates & Zero-Rewrite UC Views.",
+    no_args_is_help=True,
+)
+app.add_typer(registry_app, name="registry")
+
+
+@registry_app.command("init")
+def registry_init(
+    source_dir: Path = typer.Argument(..., exists=True, help="Legacy SAS source directory."),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db"),
+    catalog: str = typer.Option("enterprise_migration", "--catalog"),
+    ownership: Path | None = typer.Option(None, "--ownership", help="Optional ownership.yaml overlay."),
+    out_yaml: Path | None = typer.Option(None, "--out-yaml", "-o", help="Export table_registry.yaml."),
+) -> None:
+    """Seed the mixed-estate table cutover registry from discovered SAS lineage."""
+    units = registry.get_source("sas").discover(source_dir)
+    plan = DAGWavePlanner().build_plan(
+        project_name=source_dir.name,
+        source_platform="sas",
+        target_platform="databricks",
+        units=units,
+    )
+    store = StateStore(state_db)
+    overlay = load_ownership_overlay(ownership)
+    action_eng = LineageActionEngine(ownership=overlay)
+    cohort_by_unit = {
+        u.unit_id: (action_eng.resolve_cohort(u).name, action_eng.resolve_cohort(u).business_owner)
+        for u in plan.units
+    }
+    reg = TableCutoverRegistry(store, catalog=catalog)
+    entries = reg.seed_from_wave_plan(plan, cohort_by_unit=cohort_by_unit)
+    console.print(f"[green]Registered {len(entries)} table(s)[/green] in {state_db}")
+    if out_yaml:
+        reg.export_yaml(out_yaml)
+        console.print(f"[green]Exported YAML registry to[/green] {out_yaml}")
+
+
+@registry_app.command("status")
+def registry_status(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+) -> None:
+    """Display cutover states and active Unity Catalog routing targets for all tracked tables."""
+    store = StateStore(state_db)
+    reg = TableCutoverRegistry(store)
+    entries = store.list_table_entries()
+    table = Table(title="Mixed-Estate Table Cutover Registry", header_style="bold cyan")
+    table.add_column("Legacy SAS Table")
+    table.add_column("State")
+    table.add_column("Active Route")
+    table.add_column("Routing View")
+    table.add_column("Cert Age (h)", justify="right")
+    table.add_column("Cohort")
+
+    state_colors = {
+        TableCutoverState.SAS_HYDRATED: "white",
+        TableCutoverState.MIGRATED_SHADOW: "yellow",
+        TableCutoverState.PARITY_CERTIFIED: "cyan",
+        TableCutoverState.CUTOVER_ACTIVE: "green",
+    }
+    for e in entries:
+        active_tbl, decision, age = reg.resolve_active_source(e)
+        col = state_colors.get(e.state, "white")
+        table.add_row(
+            e.legacy_name,
+            f"[{col}]{e.state.value}[/{col}]",
+            f"{decision} -> {active_tbl}",
+            e.routing_view_name,
+            f"{age:.1f}" if age is not None else "—",
+            e.cohort,
+        )
+    console.print(table)
+
+
+@registry_app.command("promote")
+def registry_promote(
+    legacy_name: str = typer.Argument(..., help="Legacy table name to promote/demote."),
+    target_state: TableCutoverState = typer.Option(..., "--state", "-s"),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    force: bool = typer.Option(False, "--force", help="Bypass parity-certificate guard."),
+    notes: str = typer.Option("", "--notes", help="Optional governance note."),
+) -> None:
+    """Promote or demote a table's cutover lifecycle state."""
+    reg = TableCutoverRegistry(StateStore(state_db))
+    updated = reg.promote_table(legacy_name, target_state, force=force, notes=notes)
+    console.print(
+        f"[green]Updated[/green] `{updated.legacy_name}` -> [bold]{updated.state.value}[/bold] "
+        f"(routing view `{updated.routing_view_name}`)"
+    )
+
+
+@registry_app.command("gate")
+def registry_gate(
+    source_dir: Path = typer.Argument(..., exists=True),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    strict: bool = typer.Option(False, "--strict", help="Exit non-zero if any unit has unproven/stale upstream tables."),
+) -> None:
+    """Evaluate Pre-Usage Upstream Parity Gates across all discovered units."""
+    units = registry.get_source("sas").discover(source_dir)
+    reg = TableCutoverRegistry(StateStore(state_db))
+    any_blocked = False
+    for u in units:
+        rep = reg.check_upstream_parity_gate(u, strict=strict)
+        badge = "[green]PASS[/green]" if rep.passed else "[red]BLOCKED[/red]"
+        console.print(f"{badge} `{u.unit_id}` — {len(rep.resolutions)} upstream input(s)")
+        for r in rep.resolutions:
+            console.print(f"    - {r.legacy_name}: {r.decision} ({r.reason})")
+        if not rep.passed:
+            any_blocked = True
+    if any_blocked:
+        raise typer.Exit(code=1)
+
+
+@registry_app.command("routing-views")
+def registry_routing_views(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    out_sql: Path | None = typer.Option(None, "--out", "-o", help="Write CREATE OR REPLACE VIEW SQL script."),
+    execute: bool = typer.Option(False, "--execute", help="Execute routing views live on Databricks via Statement Execution API."),
+) -> None:
+    """Generate (and optionally apply live) zero-rewrite Unity Catalog routing views."""
+    reg = TableCutoverRegistry(StateStore(state_db))
+    stmts = reg.generate_uc_routing_views_sql()
+    combined = "\n\n".join(stmts) + ("\n" if stmts else "")
+    if out_sql:
+        out_sql.parent.mkdir(parents=True, exist_ok=True)
+        out_sql.write_text(combined, encoding="utf-8")
+        console.print(f"[green]Wrote {max(0, len(stmts) - 1)} routing view(s) to[/green] {out_sql}")
+    elif not execute:
+        console.print(combined or "-- No tables registered.")
+
+    if execute:
+        res = sync_uc_routing_views(reg)
+        console.print(
+            f"[bold green]Synced {res['views_synced']} Unity Catalog routing view(s)[/bold green] "
+            f"on warehouse `{res['warehouse_id']}`."
+        )
+
+
+@app.command("actions")
+def actions_cmd(
+    source_dir: Path = typer.Argument(..., exists=True, help="Legacy SAS directory to evaluate."),
+    ownership: Path | None = typer.Option(None, "--ownership", help="Path to ownership.yaml cohort/owner overlay."),
+    state_db: Path | None = typer.Option(None, "--state-db", help="Optional SQLite state DB for live parity/registry context."),
+    out_dir: Path = typer.Option(Path("./actions_out"), "--out-dir", "-o"),
+    export_format: str = typer.Option("all", "--format", "-f", help="all, csv, jira, ado, github, or markdown."),
+    project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
+) -> None:
+    """Generate deterministic Lineage-Driven Action Items, ticket exports & interactive HTML Blocker Board."""
+    units = registry.get_source("sas").discover(source_dir)
+    plan = DAGWavePlanner().build_plan(
+        project_name=project_name,
+        source_platform="sas",
+        target_platform="databricks",
+        units=units,
+    )
+    overlay = load_ownership_overlay(ownership)
+    store = StateStore(state_db) if (state_db and state_db.exists()) else None
+    tbl_reg = TableCutoverRegistry(store) if store else None
+
+    engine = LineageActionEngine(ownership=overlay, state=store, table_registry=tbl_reg)
+    items = engine.generate_actions(plan)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    fmt = export_format.strip().lower()
+    if fmt in ("all", "csv"):
+        written.append(export_actions_csv(items, out_dir / "actions.csv"))
+    if fmt in ("all", "jira"):
+        written.append(export_actions_jira_csv(items, out_dir / "actions_jira.csv"))
+    if fmt in ("all", "ado"):
+        written.append(export_actions_ado_csv(items, out_dir / "actions_ado.csv"))
+    if fmt in ("all", "github"):
+        written.append(export_actions_github_json(items, out_dir / "actions_github.json"))
+    if fmt in ("all", "markdown"):
+        written.append(export_actions_markdown(items, out_dir / "actions.md"))
+
+    reg_entries = store.list_table_entries() if store else None
+    board_path = generate_action_board_html(
+        plan, items, out_dir / "lineage_blocker_board.html", registry_entries=reg_entries
+    )
+    written.append(board_path)
+
+    console.print(
+        Panel.fit(
+            f"Units Scanned  : [bold]{len(plan.units)}[/bold]  |  Actions Emitted: [bold cyan]{len(items)}[/bold cyan]\n"
+            f"Blocker Board  : {board_path}\n"
+            f"Exports        : {', '.join(p.name for p in written)}",
+            title=f"StrataShift Lineage-Driven Action Engine — {project_name}",
+        )
+    )
 
 
 if __name__ == "__main__":

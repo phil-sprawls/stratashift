@@ -1,0 +1,42 @@
+# StrataShift Enterprise Ownership & Cohort Overlay (`ownership.yaml`)
+# Maps legacy SAS directories/libnames to business cohorts, cross-functional owners,
+# and cutover blackout windows for the Lineage-Driven Action Engine (`stratashift actions`).
+
+default_cohort: shared-platform
+default_business_owner: data-program-lead@corp.example
+default_tech_owner: migration-eng@corp.example
+default_infra_owner: cloud-platform-infra@corp.example
+default_governance_owner: enterprise-data-gov@corp.example
+
+cohorts:
+  - name: treasury-rates
+    path_globs:
+      - "*excel*"
+      - "*rate*"
+      - "*treasury*"
+    libnames:
+      - treasury
+      - rates
+    business_owner: treasury-vp@corp.example
+    tech_owner: treasury-data-lead@corp.example
+    infra_owner: nas-uc-bridge-ops@corp.example
+    governance_owner: finance-risk-gov@corp.example
+    target_cutoff_date: "2027-06-30"
+    blackout_windows:
+      - name: "Annual Bid-Season Freeze"
+        start: "2027-02-01"
+        end: "2027-05-31"
+
+  - name: credit-risk-ml
+    path_globs:
+      - "*logistic*"
+      - "*scorecard*"
+      - "*risk*"
+    libnames:
+      - risk
+      - models
+    business_owner: credit-risk-director@corp.example
+    tech_owner: ml-platform-lead@corp.example
+    infra_owner: cloud-platform-infra@corp.example
+    governance_owner: model-risk-mgmt@corp.example
+    target_cutoff_date: "2027-09-30"

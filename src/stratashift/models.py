@@ -347,3 +347,94 @@ class MigrationMetrics(BaseModel):
     hydrogen_input_tokens: int = 0
     hydrogen_output_tokens: int = 0
     estimated_cost_usd: float = 0.0
+
+
+# ---------------------------------------------------------------------------
+# v0.3.0 Mixed-Estate Control Plane Models (Table Registry & Action Engine)
+# ---------------------------------------------------------------------------
+
+
+class TableCutoverState(str, Enum):
+    """Lifecycle cutover state for a legacy SAS table in a mixed-estate migration."""
+
+    SAS_HYDRATED = "sas_hydrated"
+    MIGRATED_SHADOW = "migrated_shadow"
+    PARITY_CERTIFIED = "parity_certified"
+    CUTOVER_ACTIVE = "cutover_active"
+
+
+class TableRegistryEntry(BaseModel):
+    """Authoritative cutover record mapping a legacy SAS table to SAS-hydrated and Databricks targets."""
+
+    legacy_name: str = Field(description="Canonical legacy dataset name, e.g. 'silver.customers_clean'.")
+    sas_hydrated_table: str = Field(
+        description="Unity Catalog table mirroring legacy SAS output, e.g. 'catalog.sas_hydrated.customers_clean'."
+    )
+    databricks_target_table: str = Field(
+        description="Native migrated Unity Catalog table, e.g. 'catalog.silver_curated.customers_clean'."
+    )
+    routing_view_name: str = Field(
+        description="Stable zero-rewrite UC view name, e.g. 'catalog.mig_routing.silver__customers_clean'."
+    )
+    producer_unit_id: str | None = None
+    state: TableCutoverState = TableCutoverState.SAS_HYDRATED
+    cohort: str = "unassigned"
+    owner: str = ""
+    last_certificate_id: str | None = None
+    last_verified_at: datetime | None = None
+    max_cert_age_hours: float = Field(default=24.0, ge=0.0)
+    notes: str = ""
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class UpstreamTableResolution(BaseModel):
+    """Resolved runtime/migration source decision for a single upstream input table."""
+
+    legacy_name: str
+    state: TableCutoverState | None = None
+    decision: str = Field(
+        description="'USE_DATABRICKS', 'USE_SAS_HYDRATED', 'BLOCKED', or 'UNREGISTERED'"
+    )
+    resolved_table: str = ""
+    routing_view: str = ""
+    certificate_id: str | None = None
+    cert_age_hours: float | None = None
+    reason: str = ""
+
+
+class UpstreamGateReport(BaseModel):
+    """Pre-usage upstream parity gate result for a downstream migration unit."""
+
+    unit_id: str
+    passed: bool
+    strict_mode: bool = False
+    resolutions: list[UpstreamTableResolution] = Field(default_factory=list)
+    blocked_tables: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ActionPriority(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class ActionItem(BaseModel):
+    """Deterministic, idempotent cross-functional enterprise action item emitted from lineage."""
+
+    action_id: str = Field(description="Deterministic SHA-256 slug for idempotent ticket sync.")
+    rule_id: str
+    priority: ActionPriority
+    owner_role: str = Field(description="e.g. 'Infra', 'Architecture', 'Data Science', 'Governance', 'Program Mgmt'")
+    assignee: str = ""
+    cohort: str = "unassigned"
+    unit_id: str
+    wave_index: int = 0
+    title: str
+    description: str
+    blocking_downstream_count: int = 0
+    downstream_units: list[str] = Field(default_factory=list)
+    related_paths: list[str] = Field(default_factory=list)
+    status: str = "open"
+    labels: list[str] = Field(default_factory=list)

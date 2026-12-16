@@ -416,6 +416,7 @@ class NeonOrchestrator:
         plan: WavePlan,
         *,
         resume: bool = False,
+        strict_upstream: bool = False,
     ) -> MigrationMetrics:
         """Execute the full autonomous migration across all topological waves."""
         run_started = time.perf_counter()
@@ -438,6 +439,36 @@ class NeonOrchestrator:
                     metrics.neon_input_tokens += ev.input_tokens
                     metrics.neon_output_tokens += ev.output_tokens
                     break
+
+        from stratashift.governance.table_registry import TableCutoverRegistry
+
+        table_registry = TableCutoverRegistry(
+            self.state,
+            catalog=self.config.databricks.catalog,
+            silver_schema=self.config.databricks.silver_schema,
+            gold_schema=self.config.databricks.gold_schema,
+        )
+        table_registry.seed_from_wave_plan(plan, table_mapping=contract.table_mapping)
+
+        def _record_unit_certificates(uid: str, certs: list[ParityCertificate]) -> None:
+            unit_obj = unit_map[uid]
+            for cert in certs:
+                if cert.dataset_name == "(library_module)":
+                    continue
+                # Match against canonical legacy output name if present
+                matched_legacy = next(
+                    (
+                        out_ds
+                        for out_ds in unit_obj.outputs_written
+                        if out_ds.split(".")[-1].lower() == cert.dataset_name.split(".")[-1].lower()
+                    ),
+                    cert.dataset_name,
+                )
+                table_registry.record_parity_result(
+                    legacy_name=matched_legacy,
+                    certificate=cert,
+                    producer_unit_id=uid,
+                )
 
         unit_map: dict[str, MigrationUnit] = {u.unit_id: u for u in plan.units}
         target_instructions = self.target_plugin.render_target_guidelines(self.config)
@@ -472,7 +503,17 @@ class NeonOrchestrator:
                     self._emit(f"  [Skip/Resume] `{uid}` already parity-verified.")
                     metrics.units_verified += 1
                     continue
-                pending_units.append(unit_map[uid])
+                unit_obj = unit_map[uid]
+                gate = table_registry.check_upstream_parity_gate(unit_obj, strict=strict_upstream)
+                for warn in gate.warnings:
+                    self._emit(f"  [Upstream Gate] {uid}: {warn}")
+                if not gate.passed:
+                    err = f"Blocked by strict upstream parity gate: {', '.join(gate.blocked_tables)}"
+                    self._emit(f"  [BLOCKED] `{uid}` — {err}")
+                    self.state.update_unit_status(uid, UnitStatus.FAILED, last_error=err)
+                    metrics.units_failed += 1
+                    continue
+                pending_units.append(unit_obj)
 
             if not pending_units:
                 continue
@@ -486,6 +527,7 @@ class NeonOrchestrator:
                 metrics.hydrogen_output_tokens += outcome.output_tokens
 
                 if outcome.status == UnitStatus.PARITY_VERIFIED:
+                    _record_unit_certificates(outcome.unit_id, outcome.certificates)
                     metrics.units_verified += 1
                     if outcome.repaired_autonomously:
                         metrics.units_repaired_by_hydrogen += 1
@@ -510,13 +552,14 @@ class NeonOrchestrator:
                     (
                         final_status,
                         _art,
-                        _certs,
+                        final_certs,
                         esc_count,
                         n_in,
                         n_out,
                     ) = await self._resolve_escalation_with_neon(
                         outcome.escalation, contract, worker
                     )
+                    _record_unit_certificates(outcome.unit_id, final_certs)
                     metrics.neon_calls += esc_count
                     metrics.neon_input_tokens += n_in
                     metrics.neon_output_tokens += n_out
@@ -533,6 +576,7 @@ class NeonOrchestrator:
                         wave_failed = True
                         self._emit(f"  [FAILED] `{outcome.unit_id}` requires human review.")
                 else:
+                    _record_unit_certificates(outcome.unit_id, outcome.certificates)
                     metrics.units_failed += 1
                     wave_failed = True
 
@@ -547,6 +591,12 @@ class NeonOrchestrator:
             config=self.config,
             output_dir=self.config.output_dir,
         )
+        table_registry.export_yaml(self.config.output_dir / "table_registry.yaml")
+        routing_sql = table_registry.generate_uc_routing_views_sql()
+        if routing_sql:
+            (self.config.output_dir / "routing_views.sql").write_text(
+                "\n\n".join(routing_sql) + "\n", encoding="utf-8"
+            )
 
         # Finalize KPI metrics
         metrics.completed_at = utc_now()

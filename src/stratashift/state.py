@@ -19,6 +19,7 @@ from stratashift.models import (
     MigrationUnit,
     ParityCertificate,
     SwarmTaskEvent,
+    TableRegistryEntry,
     UnitStatus,
     WavePlan,
 )
@@ -92,6 +93,14 @@ class StateStore:
                     wave_index INTEGER,
                     event_type TEXT NOT NULL,
                     payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS table_registry (
+                    legacy_name TEXT PRIMARY KEY,
+                    state TEXT NOT NULL,
+                    producer_unit_id TEXT,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
@@ -351,8 +360,54 @@ class StateStore:
             ).fetchone()
             return MigrationMetrics.model_validate_json(row["value_json"]) if row else None
 
+    def upsert_table_entry(self, entry: TableRegistryEntry) -> None:
+        key = entry.legacy_name.strip().lower()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO table_registry (legacy_name, state, producer_unit_id, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(legacy_name) DO UPDATE SET
+                    state = excluded.state,
+                    producer_unit_id = excluded.producer_unit_id,
+                    payload_json = excluded.payload_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    key,
+                    entry.state.value,
+                    entry.producer_unit_id,
+                    entry.model_dump_json(),
+                ),
+            )
+
+    def get_table_entry(self, legacy_name: str) -> TableRegistryEntry | None:
+        key = legacy_name.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM table_registry WHERE legacy_name = ?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                return TableRegistryEntry.model_validate_json(row["payload_json"])
+            short = key.split(".")[-1]
+            rows = conn.execute(
+                "SELECT payload_json FROM table_registry WHERE legacy_name LIKE ?",
+                (f"%.{short}",),
+            ).fetchall()
+            if len(rows) == 1:
+                return TableRegistryEntry.model_validate_json(rows[0]["payload_json"])
+            return None
+
+    def list_table_entries(self) -> list[TableRegistryEntry]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM table_registry ORDER BY legacy_name ASC"
+            ).fetchall()
+            return [TableRegistryEntry.model_validate_json(r["payload_json"]) for r in rows]
+
     def export_audit_bundle(self, destination: Path) -> Path:
-        """Export the full migration state, certificates, and event ledger as JSON."""
+        """Export the full migration state, table registry, certificates, and event ledger as JSON."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         plan = self.load_wave_plan()
         contract = self.load_contract()
@@ -362,6 +417,7 @@ class StateStore:
             "architecture_contract": contract.model_dump(mode="json") if contract else None,
             "metrics": metrics.model_dump(mode="json") if metrics else None,
             "units": [u.model_dump(mode="json") for u in self.list_units()],
+            "table_registry": [t.model_dump(mode="json") for t in self.list_table_entries()],
             "certificates": [c.model_dump(mode="json") for c in self.list_certificates()],
             "events": [e.model_dump(mode="json") for e in self.list_events(limit=1000)],
         }

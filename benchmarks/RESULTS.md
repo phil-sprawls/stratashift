@@ -33,6 +33,11 @@ Executed live against **Databricks Free Edition** (Serverless 2X-Small SQL Wareh
 | **Exact Parity** | `workspace.stratashift_proof.hmeq_portfolio_legacy` | `workspace.stratashift_proof.hmeq_portfolio_target` | **PASSED** | `1.0000` | 24 / 24 | 0 | Match (`-1131667778389319557`) | `e8c7448b77934323` |
 | **Injected 1-Cell Drift (+125.0)** | `workspace.stratashift_proof.hmeq_portfolio_legacy` | `workspace.stratashift_proof.hmeq_portfolio_drifted` | **FAILED** | `0.9583` | 24 / 24 | 1 | Mismatch (`4903288506462657728`) | Sealed & recorded |
 
+### Zero-Rewrite Unity Catalog Routing View Cutover Proof (`v0.3.0`)
+Verified live via `sync_uc_routing_views` on Databricks Free Edition (`workspace.stratashift_routing.gold_hmeq_portfolio_summary`):
+- **Phase 1 (`SAS_HYDRATED`):** Atomic view created pointing to `workspace.stratashift_proof.hmeq_portfolio_legacy`.
+- **Phase 2 (`PARITY_CERTIFIED`):** After recording passing certificate `cert_uc_hmeq_portfolio_target_a68c45d2`, view atomically flipped to `workspace.stratashift_proof.hmeq_portfolio_target` serving **24 live rows** with zero downstream code changes.
+
 ---
 
 ## Reproduce Locally
