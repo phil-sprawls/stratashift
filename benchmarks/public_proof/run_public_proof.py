@@ -37,7 +37,7 @@ import yaml
 
 from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
-from stratashift.config import MigrationConfig
+from stratashift.config import MigrationConfig, load_local_env
 from stratashift.models import WavePlan
 from stratashift.parity.loaders import load_dataset
 from stratashift.plugins import DAGWavePlanner, registry
@@ -45,6 +45,7 @@ from stratashift.reporting import ReportGenerator
 from stratashift.state import StateStore
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
+load_local_env(BENCHMARK_DIR.parents[1])
 MANIFEST_PATH = BENCHMARK_DIR / "manifest.yaml"
 
 
@@ -154,6 +155,7 @@ async def run_hmeq_credit_proof(
     worker_model: str | None = None,
     gateway_url: str | None = None,
     execution_mode: str = "local_python",
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Download official 5,960-row SAS HMEQ dataset and run full parity proof."""
     print(f"\n=== Proof Suite 2: {suite_cfg['name']} ===")
@@ -235,7 +237,7 @@ async def run_hmeq_credit_proof(
         on_progress=lambda msg: print(msg),
     )
 
-    metrics = await orchestrator.run_migration(plan)
+    metrics = await orchestrator.run_migration(plan, resume=resume)
 
     reporter = ReportGenerator(state)
     md_path = reporter.generate_markdown(output_dir / "migration_report.md")
@@ -748,6 +750,11 @@ def main() -> None:
         help="Optional Markdown file (e.g., benchmarks/RESULTS.md) to append benchmark summary metrics.",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from existing SQLite checkpoint, skipping already parity-verified units.",
+    )
+    parser.add_argument(
         "--clean",
         action="store_true",
         help="Remove previous benchmark artifacts before running.",
@@ -778,6 +785,7 @@ def main() -> None:
                 worker_model=args.worker_model,
                 gateway_url=args.gateway_url,
                 execution_mode=args.execution_mode,
+                resume=args.resume,
             )
         )
 

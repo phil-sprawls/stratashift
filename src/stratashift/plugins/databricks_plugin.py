@@ -32,6 +32,19 @@ class DatabricksTargetPlugin(TargetPlugin):
 
     def render_target_guidelines(self, config: MigrationConfig) -> str:
         db = config.databricks
+        if db.execution_mode in ("local_python", "local_duckdb"):
+            entry_req = (
+                "- Every job module MUST implement BOTH:\n"
+                "  1. `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` (REQUIRED for active "
+                f"`execution_mode='{db.execution_mode}'` golden parity verification — read inputs from `inputs_dir` or "
+                "upstream wave CSVs in `outputs_dir`, write CSVs to `outputs_dir`, and return `{dataset_name: path}`).\n"
+                "  2. `run_databricks(spark, catalog: str = ...)` using idiomatic PySpark DataFrames and Spark SQL.\n"
+            )
+        else:
+            entry_req = (
+                "- Every job module MUST implement `run_databricks(spark, catalog: str = ...)` using idiomatic PySpark "
+                f"(primary verified artifact under `execution_mode='{db.execution_mode}'`).\n"
+            )
         return (
             f"Target Platform: Databricks Lakehouse (Unity Catalog + Delta Lake, compute={db.compute_mode})\n"
             f"- Default Catalog: `{db.catalog}`\n"
@@ -41,9 +54,7 @@ class DatabricksTargetPlugin(TargetPlugin):
             "(e.g., `spark_nodupkey`, `spark_intck_months`, `spark_sas_lt`, `spark_sas_sum`, `spark_apply_format`, `spark_sas_merge`) "
             "and `shared.sas_compat` rather than re-implementing SAS edge cases ad hoc.\n"
             "- Write Delta tables with `.write.mode('overwrite').format('delta').saveAsTable('<catalog>.<schema>.<table>')`.\n"
-            "- Every job module MUST implement `run_databricks(spark, catalog: str = ...)` using idiomatic PySpark "
-            "(primary verified artifact under `execution_mode='pyspark_local'` and `'databricks_live'`), "
-            "plus `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` when local pure-Python fallback is needed.\n"
+            f"{entry_req}"
             "- Ensure deterministic sorting, explicit NULL/missing handling, and exact rounding to match legacy outputs."
         )
 

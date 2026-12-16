@@ -288,15 +288,25 @@ class NeonOrchestrator:
 
             try:
                 data = extract_json_payload(response.text)
-                fixed_code = str(data.get("code", "")).strip() + "\n"
+                fixed_code = str(data.get("code", "")).strip()
                 fixed_tests = str(data.get("test_code", latest_artifact.test_code)).strip()
                 root_cause = str(data.get("root_cause", "Resolved semantic discrepancy."))
                 notes = [str(n) for n in data.get("translation_notes", [])]
                 notes.insert(0, f"Neon root cause: {root_cause}")
             except ValueError:
-                fixed_code = extract_code_block(response.text, language="python")
+                fixed_code = extract_code_block(response.text, language="python").strip()
                 fixed_tests = latest_artifact.test_code
                 notes = ["Neon escalation code block fix."]
+
+            # Never wipe out a valid target module on disk if the model wrote via tools or returned empty text
+            disk_target = self.config.output_dir / latest_artifact.target_path
+            if not fixed_code:
+                if disk_target.exists() and disk_target.read_text(encoding="utf-8").strip():
+                    fixed_code = disk_target.read_text(encoding="utf-8")
+                else:
+                    fixed_code = latest_artifact.code
+            else:
+                fixed_code = fixed_code + "\n"
 
             latest_artifact = GeneratedArtifact(
                 unit_id=unit.unit_id,
@@ -327,7 +337,19 @@ class NeonOrchestrator:
                 )
             )
 
-            latest_certs = await self._verify_unit_adapter(unit, latest_artifact)
+            try:
+                latest_certs = await self._verify_unit_adapter(unit, latest_artifact)
+            except Exception as exc:  # noqa: BLE001
+                latest_certs = [
+                    ParityCertificate(
+                        certificate_id=f"cert_err_{unit.unit_id}_esc{esc_round}",
+                        unit_id=unit.unit_id,
+                        dataset_name=unit.outputs_written[0] if unit.outputs_written else unit.unit_id,
+                        passed=False,
+                        overall_score=0.0,
+                        diagnostic_summary=f"Execution error during escalation parity run: {type(exc).__name__}: {exc}",
+                    )
+                ]
             for cert in latest_certs:
                 self.state.save_certificate(cert)
 

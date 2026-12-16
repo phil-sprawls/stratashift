@@ -300,7 +300,14 @@ class HydrogenWorker:
                 )
             )
 
-            current_artifact = self._parse_agent_artifact(response, unit, attempt)
+            parsed_artifact = self._parse_agent_artifact(response, unit, attempt)
+            if not parsed_artifact.code.strip():
+                disk_target = self.config.output_dir / parsed_artifact.target_path
+                if disk_target.exists() and disk_target.read_text(encoding="utf-8").strip():
+                    parsed_artifact.code = disk_target.read_text(encoding="utf-8")
+                elif current_artifact is not None and current_artifact.code.strip():
+                    parsed_artifact.code = current_artifact.code
+            current_artifact = parsed_artifact
             self.write_artifact_files(current_artifact)
             self.state.save_artifact(current_artifact)
 

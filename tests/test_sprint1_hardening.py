@@ -468,3 +468,41 @@ def test_discovery_html_report_renders_triage_hazards_and_excel(tmp_path: Path) 
     assert "tier_b_reengineer" in content
     assert "tier_c_replace" in content
     assert "Network-Drive &amp; Excel I/O Inventory" in content
+
+
+def test_load_local_env_strips_utf8_bom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stratashift.config import load_local_env
+
+    env_path = tmp_path / ".env"
+    # Simulate Windows PowerShell 5.1 Set-Content -Encoding UTF8 (writes UTF-8 BOM)
+    env_path.write_bytes("\ufeffSTRATASHIFT_TEST_BOM_KEY=hello_world\n".encode("utf-8"))
+    monkeypatch.delenv("STRATASHIFT_TEST_BOM_KEY", raising=False)
+
+    found = load_local_env(tmp_path)
+    assert found == env_path
+    import os
+
+    assert os.environ.get("STRATASHIFT_TEST_BOM_KEY") == "hello_world"
+
+
+def test_databricks_executor_auto_discovers_warehouse_id() -> None:
+    class _WarehouseSession:
+        def get(self, url: str, *, headers: dict[str, str], timeout: int) -> _FakeHTTPResponse:
+            assert url.endswith("/api/2.0/sql/warehouses")
+            assert headers["Authorization"] == "Bearer tok"
+            return _FakeHTTPResponse(
+                {
+                    "warehouses": [
+                        {"id": "wh-stopped", "state": "STOPPED", "enable_serverless_compute": False},
+                        {"id": "wh-serverless", "state": "RUNNING", "enable_serverless_compute": True},
+                    ]
+                }
+            )
+
+    ex = DatabricksStatementExecutor(
+        host="https://dbc-test.cloud.databricks.com",
+        token="tok",
+        warehouse_id=None,
+        session=_WarehouseSession(),  # type: ignore[arg-type]
+    )
+    assert ex.warehouse_id == "wh-serverless"

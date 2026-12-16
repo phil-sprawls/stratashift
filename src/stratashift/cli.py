@@ -14,7 +14,7 @@ from stratashift import __version__
 from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
-from stratashift.config import MigrationConfig, ParityConfig
+from stratashift.config import MigrationConfig, ParityConfig, load_local_env
 from stratashift.models import MigrationDisposition, UnitStatus
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
@@ -22,6 +22,8 @@ from stratashift.plugins import DAGWavePlanner, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
 from stratashift.reporting import ReportGenerator, generate_discovery_html
 from stratashift.state import StateStore
+
+load_local_env()
 
 app = typer.Typer(
     name="stratashift",

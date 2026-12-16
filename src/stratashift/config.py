@@ -2,12 +2,33 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def load_local_env(start_dir: Path | None = None) -> Path | None:
+    """Load key=value pairs from the nearest gitignored `.env` into `os.environ` (without overwriting existing vars)."""
+    base = (start_dir or Path.cwd()).resolve()
+    candidates = [base / ".env", *[p / ".env" for p in base.parents[:3]]]
+    for env_path in candidates:
+        if not env_path.is_file():
+            continue
+        for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and val:
+                os.environ.setdefault(key, val)
+        return env_path
+    return None
 
 
 class GatewayConfig(BaseModel):

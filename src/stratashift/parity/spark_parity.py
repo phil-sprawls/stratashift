@@ -227,14 +227,39 @@ class DatabricksStatementExecutor:
         self.host = (host or os.environ.get("DATABRICKS_HOST") or "").rstrip("/")
         self.token = token or os.environ.get("DATABRICKS_TOKEN") or ""
         self.warehouse_id = warehouse_id or os.environ.get("DATABRICKS_WAREHOUSE_ID") or ""
-        if not self.host or not self.token or not self.warehouse_id:
+        if not self.host or not self.token:
             raise ValueError(
-                "Databricks Statement Execution requires host, token, and warehouse_id "
-                "(set DATABRICKS_HOST, DATABRICKS_TOKEN, and DATABRICKS_WAREHOUSE_ID)."
+                "Databricks Statement Execution requires host and token "
+                "(set DATABRICKS_HOST and DATABRICKS_TOKEN)."
             )
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
         self._session = session or requests.Session()
+        if not self.warehouse_id:
+            self.warehouse_id = self.discover_default_warehouse_id()
+
+    def discover_default_warehouse_id(self) -> str:
+        """Auto-discover an available Databricks SQL Warehouse ID via REST API."""
+        resp = self._session.get(
+            f"{self.host}/api/2.0/sql/warehouses",
+            headers=self._headers(),
+            timeout=30,
+        )
+        resp.raise_for_status()
+        warehouses = resp.json().get("warehouses", []) or []
+        if not warehouses:
+            raise ValueError(
+                "No SQL Warehouses found in Databricks workspace. Create a Serverless SQL Warehouse "
+                "or pass --warehouse-id / DATABRICKS_WAREHOUSE_ID."
+            )
+        # Prefer RUNNING or serverless warehouses first
+        warehouses.sort(
+            key=lambda w: (
+                0 if w.get("state") == "RUNNING" else 1,
+                0 if w.get("enable_serverless_compute") else 1,
+            )
+        )
+        return str(warehouses[0]["id"])
 
     def _headers(self) -> dict[str, str]:
         return {
