@@ -1,0 +1,30 @@
+name: Submit a SAS Semantic Trap
+description: Share an anonymized SAS snippet that silently diverges in Spark/SQL so we can add a hazard detector and regression test.
+title: "[SAS Trap]: "
+labels: ["sas-trap", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Help grow the open-source SAS-to-Spark parity corpus! Please **anonymize**
+        all table names, column names, and data values—never paste proprietary or PII/PHI data.
+  - type: textarea
+    id: sas_snippet
+    attributes:
+      label: Anonymized SAS Snippet (10–30 lines)
+      description: Minimal reproducible SAS code exhibiting the subtle semantic behavior.
+      render: sas
+    validations:
+      required: true
+  - type: textarea
+    id: expected_vs_spark
+    attributes:
+      label: SAS Behavior vs. Naive Spark/SQL Pitfall
+      description: What does SAS produce, and how does naive PySpark/Spark SQL silently diverge?
+    validations:
+      required: true
+  - type: textarea
+    id: sample_data
+    attributes:
+      label: Tiny Synthetic Input & Expected Output (Optional)
+      description: 3–5 synthetic rows showing the exact edge case.

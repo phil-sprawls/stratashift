@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a bug in StrataShift discovery, parity verification, or Databricks integration.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and the CLI command or API call used.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Steps or anonymized fixture to reproduce (no PII/PHI).
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Python 3.12, DuckDB 1.x, OS, Databricks Free/Enterprise"

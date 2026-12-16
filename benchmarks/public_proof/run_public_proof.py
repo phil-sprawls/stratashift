@@ -149,8 +149,13 @@ async def run_hmeq_credit_proof(
     dry_run: bool,
     max_workers: int,
     custom_baselines_dir: Path | None = None,
+    provider: str = "gemini_interactions",
+    primary_model: str | None = None,
+    worker_model: str | None = None,
+    gateway_url: str | None = None,
+    execution_mode: str = "local_python",
 ) -> dict[str, Any]:
-    """Download official 5,960-row SAS HMEQ dataset and run full Neon+Hydrogen parity proof."""
+    """Download official 5,960-row SAS HMEQ dataset and run full parity proof."""
     print(f"\n=== Proof Suite 2: {suite_cfg['name']} ===")
     hmeq_work = work_dir / "sas_hmeq"
     inputs_dir = hmeq_work / "golden_inputs"
@@ -160,11 +165,14 @@ async def run_hmeq_credit_proof(
 
     hmeq_item = suite_cfg["datasets"][0]
     raw_hmeq_path = inputs_dir / hmeq_item["filename"]
-    size, sha = _download_file(hmeq_item["url"], raw_hmeq_path)
+    if raw_hmeq_path.exists():
+        data = raw_hmeq_path.read_bytes()
+        size, sha = len(data), hashlib.sha256(data).hexdigest()
+    else:
+        size, sha = _download_file(hmeq_item["url"], raw_hmeq_path)
     raw_ds = load_dataset(raw_hmeq_path)
     print(
-        f"  [DOWNLOADED] {hmeq_item['filename']} from sassoftware/sas-viya-dmml-pipelines "
-        f"({size:,} bytes, {len(raw_ds.rows):,} rows x {len(raw_ds.columns)} cols, sha256={sha[:12]})"
+        f"  [READY] {hmeq_item['filename']} ({size:,} bytes, {len(raw_ds.rows):,} rows x {len(raw_ds.columns)} cols, sha256={sha[:12]})"
     )
 
     # Generate deterministic SAS reference baselines unless user supplied live SAS exports
@@ -190,6 +198,14 @@ async def run_hmeq_credit_proof(
         dataset_keys=suite_cfg.get("dataset_keys", {}),
     )
     cfg.models.dry_run = dry_run
+    cfg.models.gateway.provider = provider  # type: ignore[assignment]
+    if primary_model:
+        cfg.models.primary_model = primary_model
+    if worker_model:
+        cfg.models.worker_model = worker_model
+    if gateway_url:
+        cfg.models.gateway.base_url = gateway_url
+    cfg.databricks.execution_mode = execution_mode  # type: ignore[assignment]
     cfg.swarm.max_parallel_workers = max_workers
 
     source_plugin = registry.get_source("sas")
@@ -621,6 +637,62 @@ def run_databricks(spark: Any, catalog: str = "enterprise_migration") -> None:
 }
 
 
+def _write_benchmark_results_md(
+    dest: Path,
+    *,
+    mode_label: str,
+    provider: str,
+    primary_model: str,
+    worker_model: str,
+    execution_mode: str,
+    hmeq_res: dict[str, Any] | None,
+    phuse_res: dict[str, Any] | None,
+) -> Path:
+    """Write or append a structured Markdown row to `benchmarks/RESULTS.md`."""
+    from datetime import UTC, datetime
+
+    header = (
+        "# StrataShift Public SAS → Databricks Benchmark Results\n\n"
+        "Reproducible benchmark runs against canonical public SAS repositories:\n"
+        "- **PhUSE / CDISC Pilot 01** (`phuse-org/phuse-scripts`): untouched clinical trial `.sas` scripts + `.xpt` datasets.\n"
+        "- **SAS HMEQ Credit Risk** (`sassoftware/sas-viya-dmml-pipelines`): 5,960 real rows across 4 migration waves + 3-tier SHA-256 Parity Certificates.\n\n"
+        "| Date (UTC) | Mode | Provider / Models | Exec Mode | HMEQ Parity | 1st-Pass / Repaired / Escalated | Cells Verified | Duration | Est. Cost |\n"
+        "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |\n"
+    )
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(header, encoding="utf-8")
+
+    ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+    if hmeq_res:
+        m = hmeq_res["metrics"]
+        certs = hmeq_res["certificates"]
+        latest_by_ds: dict[tuple[str, str], dict[str, Any]] = {}
+        for c in certs:
+            latest_by_ds[(str(c.get("unit_id", "")), str(c.get("dataset_name", "")))] = c
+        cells = sum(int(c.get("total_cells_compared", 0)) for c in latest_by_ds.values())
+        parity_str = f"{m['parity_pass_rate'] * 100:.1f}% ({m['units_verified']}/{m['total_units']})"
+        res_str = f"{m['units_autonomous_first_pass']} / {m['units_repaired_by_hydrogen']} / {m['units_resolved_by_neon']}"
+        dur_str = f"{m['total_duration_seconds']:.2f}s"
+        cost_str = f"${m['estimated_cost_usd']:.4f}"
+    else:
+        cells = 0
+        parity_str = "—"
+        res_str = "—"
+        dur_str = "—"
+        cost_str = "$0.0000"
+
+    model_desc = "dry-run (offline)" if mode_label == "DRY-RUN" else f"{provider}: {primary_model} / {worker_model}"
+    row = (
+        f"| {ts} | **{mode_label}** | `{model_desc}` | `{execution_mode}` | "
+        f"{parity_str} | {res_str} | {cells:,} | {dur_str} | {cost_str} |\n"
+    )
+    with dest.open("a", encoding="utf-8") as f:
+        f.write(row)
+    _ = phuse_res
+    return dest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Prove StrataShift against publicly available SAS scripts and datasets."
@@ -640,19 +712,40 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Use offline deterministic backend instead of live Gemini 4 API calls.",
+        help="Use offline deterministic backend instead of live LLM API calls.",
+    )
+    parser.add_argument(
+        "--provider",
+        choices=["gemini_interactions", "anthropic_gateway", "openai_gateway"],
+        default="gemini_interactions",
+        help="LLM backend provider for live runs.",
+    )
+    parser.add_argument("--primary-model", default=None, help="Override primary orchestrator model name.")
+    parser.add_argument("--worker-model", default=None, help="Override parallel worker model name.")
+    parser.add_argument("--gateway-url", default=None, help="Base URL when using anthropic_gateway or openai_gateway.")
+    parser.add_argument(
+        "--execution-mode",
+        choices=["local_python", "local_duckdb", "pyspark_local"],
+        default="local_python",
+        help="Verification execution mode.",
     )
     parser.add_argument(
         "--max-workers",
         type=int,
         default=4,
-        help="Max concurrent Gemini 4 Hydrogen subagents per wave.",
+        help="Max concurrent worker subagents per wave.",
     )
     parser.add_argument(
         "--baselines-dir",
         type=Path,
         default=None,
         help="Optional directory of live SAS-exported baselines for HMEQ instead of the Python reference oracle.",
+    )
+    parser.add_argument(
+        "--write-results",
+        type=Path,
+        default=None,
+        help="Optional Markdown file (e.g., benchmarks/RESULTS.md) to append benchmark summary metrics.",
     )
     parser.add_argument(
         "--clean",
@@ -667,19 +760,40 @@ def main() -> None:
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    phuse_res = None
+    hmeq_res = None
     if args.suite in ("all", "phuse"):
-        run_phuse_cdisc_proof(manifest["suites"]["phuse_cdisc"], work_dir)
+        phuse_res = run_phuse_cdisc_proof(manifest["suites"]["phuse_cdisc"], work_dir)
 
     if args.suite in ("all", "hmeq"):
-        asyncio.run(
+        hmeq_res = asyncio.run(
             run_hmeq_credit_proof(
                 manifest["suites"]["sas_hmeq"],
                 work_dir,
                 dry_run=args.dry_run,
                 max_workers=args.max_workers,
                 custom_baselines_dir=args.baselines_dir,
+                provider=args.provider,
+                primary_model=args.primary_model,
+                worker_model=args.worker_model,
+                gateway_url=args.gateway_url,
+                execution_mode=args.execution_mode,
             )
         )
+
+    if args.write_results:
+        cfg_defaults = MigrationConfig()
+        out = _write_benchmark_results_md(
+            args.write_results,
+            mode_label="DRY-RUN" if args.dry_run else "LIVE",
+            provider=args.provider,
+            primary_model=args.primary_model or cfg_defaults.models.primary_model,
+            worker_model=args.worker_model or cfg_defaults.models.worker_model,
+            execution_mode=args.execution_mode,
+            hmeq_res=hmeq_res,
+            phuse_res=phuse_res,
+        )
+        print(f"  [BENCHMARK TABLE] Appended results to {out}")
 
 
 if __name__ == "__main__":

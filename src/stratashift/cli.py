@@ -20,7 +20,7 @@ from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.plugins import DAGWavePlanner, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
-from stratashift.reporting import ReportGenerator
+from stratashift.reporting import ReportGenerator, generate_discovery_html
 from stratashift.state import StateStore
 
 app = typer.Typer(
@@ -61,6 +61,7 @@ def discover(
     target_platform: str = typer.Option("databricks", "--target", "-t", help="Target platform plugin."),
     project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
     out_json: Path | None = typer.Option(None, "--out", "-o", help="Optional path to save WavePlan JSON."),
+    html_out: Path | None = typer.Option(None, "--html-out", help="Optional path to write standalone HTML Estate Assessment Report."),
 ) -> None:
     """Discover legacy workflows, semantic hazards, lineage edges, and parallel migration waves."""
     source_plugin = registry.get_source(source_platform)
@@ -117,6 +118,10 @@ def discover(
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
         console.print(f"\n[green]Saved wave plan to[/green] {out_json}")
+
+    if html_out:
+        report_path = generate_discovery_html(plan, html_out)
+        console.print(f"[green]Saved HTML Estate Discovery Report to[/green] {report_path}")
 
 
 @app.command()

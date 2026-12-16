@@ -447,3 +447,24 @@ def test_databricks_plugin_emits_serverless_bundle_by_default(tmp_path: Path) ->
     assert "environments" in job
     assert job["tasks"][0]["environment_key"] == "default"
     assert "job_clusters" not in job
+
+
+def test_discovery_html_report_renders_triage_hazards_and_excel(tmp_path: Path) -> None:
+    from stratashift.plugins import DAGWavePlanner, registry
+    from stratashift.reporting import generate_discovery_html
+
+    src_dir = Path(__file__).resolve().parents[1] / "examples" / "enterprise_messy_sas" / "sas_source"
+    units = registry.get_source("sas").discover(src_dir)
+    plan = DAGWavePlanner().build_plan(
+        project_name="messy-estate-audit",
+        source_platform="sas",
+        target_platform="databricks",
+        units=units,
+    )
+    out_html = generate_discovery_html(plan, tmp_path / "estate_report.html")
+    assert out_html.exists()
+    content = out_html.read_text(encoding="utf-8")
+    assert "StrataShift Estate Discovery" in content
+    assert "tier_b_reengineer" in content
+    assert "tier_c_replace" in content
+    assert "Network-Drive &amp; Excel I/O Inventory" in content
