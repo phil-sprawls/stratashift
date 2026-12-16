@@ -22,6 +22,33 @@ class ReportGenerator:
     def __init__(self, state: StateStore) -> None:
         self.state = state
 
+    @staticmethod
+    def _partition_certificates(
+        certs: list[ParityCertificate],
+    ) -> tuple[list[ParityCertificate], list[ParityCertificate]]:
+        """Split certificates into `(final_verdicts, historical_attempts)` by latest timestamp per dataset."""
+        # If a unit has a verified `(library_module)` cert, treat earlier unit-name error placeholders as history
+        verified_library_units = {
+            c.unit_id for c in certs if c.passed and c.dataset_name == "(library_module)"
+        }
+        grouped: dict[tuple[str, str], list[ParityCertificate]] = {}
+        for cert in certs:
+            short_ds = cert.dataset_name.split(".")[-1].strip().lower()
+            if cert.unit_id in verified_library_units and short_ds == cert.unit_id.lower():
+                short_ds = "(library_module)"
+            grouped.setdefault((cert.unit_id, short_ds), []).append(cert)
+
+        finals: list[ParityCertificate] = []
+        history: list[ParityCertificate] = []
+        for key in sorted(grouped.keys()):
+            bucket = sorted(
+                grouped[key],
+                key=lambda c: (c.verified_at, 1 if c.passed else 0, c.overall_score),
+            )
+            finals.append(bucket[-1])
+            history.extend(bucket[:-1])
+        return finals, history
+
     def generate_markdown(self, destination: Path) -> Path:
         plan = self.state.load_wave_plan()
         metrics = self.state.load_metrics()
@@ -57,10 +84,12 @@ class ReportGenerator:
             )
         lines.append("")
 
-        lines.append("## Cryptographic Parity Certificates\n")
+        final_certs, prior_certs = self._partition_certificates(certs)
+
+        lines.append("## Final Cryptographic Parity Certificates\n")
         lines.append("| Unit | Dataset | Verdict | Score | Legacy Rows | Target Rows | Mismatched Cells | Target SHA-256 |")
         lines.append("| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |")
-        for c in certs:
+        for c in final_certs:
             verdict = "PROVEN" if c.passed else "FAILED"
             sha_short = c.target_checksum_sha256[:12] if c.target_checksum_sha256 else "—"
             lines.append(
@@ -68,6 +97,18 @@ class ReportGenerator:
                 f"{c.legacy_row_count} | {c.target_row_count} | {c.mismatched_cell_count} | `{sha_short}` |"
             )
         lines.append("")
+
+        if prior_certs:
+            lines.append(f"## Verification Attempt Audit Log ({len(prior_certs)} prior attempt(s))\n")
+            lines.append("| Unit | Dataset | Verdict | Score | Mismatched Cells | Diagnostic Summary |")
+            lines.append("| :--- | :--- | :---: | :---: | :---: | :--- |")
+            for c in prior_certs:
+                verdict = "PROVEN" if c.passed else "FAILED"
+                lines.append(
+                    f"| `{c.unit_id}` | `{c.dataset_name}` | {verdict} | {c.overall_score * 100:.2f}% | "
+                    f"{c.mismatched_cell_count} | {c.diagnostic_summary} |"
+                )
+            lines.append("")
 
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text("\n".join(lines), encoding="utf-8")
@@ -103,22 +144,50 @@ class ReportGenerator:
                 f"</tr>"
             )
 
-        cert_rows_html = []
-        for c in certs:
-            cls = "badge-pass" if c.passed else "badge-fail"
-            verdict = "PARITY PROVEN" if c.passed else "MISMATCH"
-            cert_rows_html.append(
-                f"<tr>"
-                f"<td><code>{html.escape(c.unit_id)}</code></td>"
-                f"<td><code>{html.escape(c.dataset_name)}</code></td>"
-                f"<td><span class='badge {cls}'>{verdict}</span></td>"
-                f"<td>{c.overall_score * 100:.2f}%</td>"
-                f"<td>{c.legacy_row_count} / {c.target_row_count}</td>"
-                f"<td>{c.mismatched_cell_count}</td>"
-                f"<td><code>{html.escape(c.certificate_sha256[:16] or '—')}</code></td>"
-                f"<td>{html.escape(c.diagnostic_summary)}</td>"
-                f"</tr>"
-            )
+        final_certs, prior_certs = self._partition_certificates(certs)
+
+        def _render_cert_rows(items: list[ParityCertificate]) -> list[str]:
+            out: list[str] = []
+            for c in items:
+                cls = "badge-pass" if c.passed else "badge-fail"
+                verdict = "PARITY PROVEN" if c.passed else "MISMATCH"
+                out.append(
+                    f"<tr>"
+                    f"<td><code>{html.escape(c.unit_id)}</code></td>"
+                    f"<td><code>{html.escape(c.dataset_name)}</code></td>"
+                    f"<td><span class='badge {cls}'>{verdict}</span></td>"
+                    f"<td>{c.overall_score * 100:.2f}%</td>"
+                    f"<td>{c.legacy_row_count} / {c.target_row_count}</td>"
+                    f"<td>{c.mismatched_cell_count}</td>"
+                    f"<td><code>{html.escape(c.certificate_sha256[:16] or '—')}</code></td>"
+                    f"<td>{html.escape(c.diagnostic_summary)}</td>"
+                    f"</tr>"
+                )
+            return out
+
+        cert_rows_html = _render_cert_rows(final_certs)
+        prior_rows_html = _render_cert_rows(prior_certs)
+        audit_log_html = (
+            f"""
+    <details style="margin-top:24px;">
+      <summary style="cursor:pointer;color:var(--muted);font-weight:600;padding:8px 0;">
+        Verification Attempt Audit Log ({len(prior_certs)} prior attempt(s))
+      </summary>
+      <table style="margin-top:10px;">
+        <thead>
+          <tr>
+            <th>Unit</th><th>Dataset</th><th>Verdict</th><th>Score</th>
+            <th>Rows (Leg/Tgt)</th><th>Bad Cells</th><th>Cert SHA-256</th><th>Diagnostic Summary</th>
+          </tr>
+        </thead>
+        <tbody>
+          {"".join(prior_rows_html)}
+        </tbody>
+      </table>
+    </details>"""
+            if prior_certs
+            else ""
+        )
 
         doc = f"""<!doctype html>
 <html lang="en">
@@ -220,7 +289,7 @@ class ReportGenerator:
       </tbody>
     </table>
 
-    <h2>Cryptographic Parity Certificates</h2>
+    <h2>Final Cryptographic Parity Certificates</h2>
     <table>
       <thead>
         <tr>
@@ -232,6 +301,7 @@ class ReportGenerator:
         {"".join(cert_rows_html)}
       </tbody>
     </table>
+    {audit_log_html}
   </div>
 </body>
 </html>

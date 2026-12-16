@@ -164,8 +164,8 @@ class NeonOrchestrator:
             thinking_level=self.config.models.primary_thinking_level,
             system_instruction=NEON_ARCHITECT_PROMPT,
             prompt=prompt,
-            tools=self.toolbelt.build_tools(),
-            max_turns=self.config.swarm.max_tool_turns_per_agent,
+            tools=None,
+            max_turns=2,
             context={
                 "role": "neon_architecture_contract",
                 "catalog": self.config.databricks.catalog,
@@ -176,7 +176,30 @@ class NeonOrchestrator:
             },
         )
 
-        data = extract_json_payload(response.text)
+        try:
+            data = extract_json_payload(response.text)
+        except ValueError:
+            # Deterministic fallback contract so non-JSON model replies never crash Phase 1
+            data = {
+                "naming_conventions": {
+                    "catalog": self.config.databricks.catalog,
+                    "bronze_schema": self.config.databricks.bronze_schema,
+                    "silver_schema": self.config.databricks.silver_schema,
+                    "gold_schema": self.config.databricks.gold_schema,
+                },
+                "shared_utilities_module": "shared/sas_compat.py",
+                "shared_utilities_code": "",
+                "semantic_rules": [
+                    "Treat SAS missing values ('.', '._', '.A'-'.Z') explicitly.",
+                    "Preserve deterministic PROC SORT NODUPKEY first-row semantics.",
+                    "Preserve SAS MERGE IN= join and column-overwrite semantics.",
+                ],
+                "table_mapping": {
+                    ds: f"{self.config.databricks.catalog}.{self.config.databricks.silver_schema}.{ds.split('.')[-1].lower()}"
+                    for ds in all_outputs
+                },
+                "wave_notes": {},
+            }
         wave_notes = {int(k): str(v) for k, v in (data.get("wave_notes") or {}).items()}
         contract = ArchitectureContract(
             created_by_model=response.model,

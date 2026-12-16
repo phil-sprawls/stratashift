@@ -138,17 +138,37 @@ class HydrogenWorker:
         unit: MigrationUnit,
         attempt: int,
     ) -> GeneratedArtifact:
+        code = ""
+        test_code = ""
+        notes: list[str] = []
+        hazards: list[str] = []
         try:
             data = extract_json_payload(response.text)
-            code = str(data.get("code", "")).strip() + "\n"
+            raw_code = (
+                data.get("code")
+                or data.get("python_code")
+                or data.get("module_code")
+                or data.get("content")
+                or ""
+            )
+            code = str(raw_code).strip()
             test_code = str(data.get("test_code", "")).strip()
             notes = [str(n) for n in data.get("translation_notes", [])]
             hazards = [str(h) for h in data.get("hazards_addressed", [])]
         except ValueError:
-            code = extract_code_block(response.text, language="python")
-            test_code = ""
-            notes = ["Parsed raw code block fallback from Hydrogen output."]
-            hazards = [h.code for h in unit.hazards]
+            pass
+
+        if not code:
+            extracted = extract_code_block(response.text, language="python").strip()
+            if extracted and not (extracted.startswith("{") and extracted.endswith("}")):
+                code = extracted
+                if not notes:
+                    notes = ["Parsed raw Python code block fallback from worker output."]
+                if not hazards:
+                    hazards = [h.code for h in unit.hazards]
+
+        if code:
+            code = code + "\n"
 
         return GeneratedArtifact(
             unit_id=unit.unit_id,

@@ -506,3 +506,47 @@ def test_databricks_executor_auto_discovers_warehouse_id() -> None:
         session=_WarehouseSession(),  # type: ignore[arg-type]
     )
     assert ex.warehouse_id == "wh-serverless"
+
+
+def test_report_generator_separates_final_verdicts_from_audit_history(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from stratashift.models import ParityCertificate
+    from stratashift.reporting import ReportGenerator
+    from stratashift.state import StateStore
+
+    store = StateStore(tmp_path / "state.db")
+    t0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    store.save_certificate(
+        ParityCertificate(
+            certificate_id="c1",
+            unit_id="u1",
+            dataset_name="hmeq_features",
+            passed=False,
+            overall_score=0.9997,
+            mismatched_cell_count=2,
+            verified_at=t0,
+            diagnostic_summary="2 rounding diffs",
+        )
+    )
+    store.save_certificate(
+        ParityCertificate(
+            certificate_id="c2",
+            unit_id="u1",
+            dataset_name="hmeq_features",
+            passed=True,
+            overall_score=1.0,
+            mismatched_cell_count=0,
+            verified_at=t0 + timedelta(minutes=2),
+            diagnostic_summary="PARITY PROVEN",
+        )
+    )
+
+    gen = ReportGenerator(store)
+    md = gen.generate_markdown(tmp_path / "report.md").read_text(encoding="utf-8")
+    html_out = gen.generate_html(tmp_path / "report.html").read_text(encoding="utf-8")
+
+    assert "## Final Cryptographic Parity Certificates" in md
+    assert "## Verification Attempt Audit Log (1 prior attempt(s))" in md
+    assert "Verification Attempt Audit Log (1 prior attempt(s))" in html_out
+    assert "<details" in html_out

@@ -145,11 +145,40 @@ class GeminiInteractionsBackend:
         self._client = genai.Client(api_key=api_key)
 
     async def _create_interaction(self, **kwargs: Any) -> Any:
-        """Invoke Interactions API asynchronously (uses aio if present, else worker thread)."""
-        aio_interactions = getattr(getattr(self._client, "aio", None), "interactions", None)
-        if aio_interactions is not None and hasattr(aio_interactions, "create"):
-            return await aio_interactions.create(**kwargs)
-        return await asyncio.to_thread(self._client.interactions.create, **kwargs)
+        """Invoke Interactions API asynchronously (uses aio if present, else worker thread).
+
+        Automatically falls back from `thinking_level='xhigh'` to `'high'` for models
+        (such as Gemini 3.x Flash) that do not support `xhigh`.
+        """
+        gen_cfg = kwargs.get("generation_config")
+        model_name = str(kwargs.get("model", "")).lower()
+        if (
+            isinstance(gen_cfg, dict)
+            and gen_cfg.get("thinking_level") == "xhigh"
+            and not any(tag in model_name for tag in ("neon", "carbon", "argon"))
+        ):
+            kwargs = {**kwargs, "generation_config": {**gen_cfg, "thinking_level": "high"}}
+
+        async def _call(req: dict[str, Any]) -> Any:
+            aio_interactions = getattr(getattr(self._client, "aio", None), "interactions", None)
+            if aio_interactions is not None and hasattr(aio_interactions, "create"):
+                return await aio_interactions.create(**req)
+            return await asyncio.to_thread(self._client.interactions.create, **req)
+
+        try:
+            return await _call(kwargs)
+        except Exception as exc:
+            if (
+                "THINKING_LEVEL_XHIGH" in str(exc)
+                and isinstance(kwargs.get("generation_config"), dict)
+                and kwargs["generation_config"].get("thinking_level") == "xhigh"
+            ):
+                downgraded = {
+                    **kwargs,
+                    "generation_config": {**kwargs["generation_config"], "thinking_level": "high"},
+                }
+                return await _call(downgraded)
+            raise
 
     @staticmethod
     def _extract_usage(interaction: Any) -> tuple[int, int]:
@@ -256,6 +285,23 @@ class GeminiInteractionsBackend:
 
             current_input = function_results
             previous_id = getattr(last_interaction, "id", None)
+        else:
+            # Exhausted max_turns while still invoking tools: do one final tool-free turn
+            # so the model delivers its structured JSON/code response instead of empty text.
+            if previous_id is not None:
+                final_req: dict[str, Any] = {
+                    "model": model,
+                    "input": current_input,
+                    "previous_interaction_id": previous_id,
+                    "generation_config": {
+                        "thinking_level": thinking_level,
+                        "max_output_tokens": self.config.max_output_tokens,
+                    },
+                }
+                last_interaction = await self._create_interaction(**final_req)
+                in_tok, out_tok = self._extract_usage(last_interaction)
+                total_in_tokens += in_tok
+                total_out_tokens += out_tok
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         output_text = getattr(last_interaction, "output_text", "") or ""

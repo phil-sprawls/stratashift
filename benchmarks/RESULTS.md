@@ -9,15 +9,18 @@ Reproducible benchmark runs against canonical public SAS repositories and live *
 
 ## 1. SAS HMEQ (5,960 Rows, 4 Waves, 173,056 Cells)
 
-| Date (UTC) | Mode | Provider / Models | Exec Mode | Parity Engine | HMEQ Parity | Unit Resolution (1st-Pass / Worker Repaired / Escalated) | Cells Verified | Duration | Est. Cost |
+| Date (UTC) | Mode | Provider / Models | Exec Mode | Parity Engine | HMEQ Parity | Unit Resolution (1st-Pass / Worker Repaired / Escalated / Blocked) | Cells Verified | Duration | Est. Cost |
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| 2026-12-16 | **DRY-RUN** | `dry-run (offline)` | `local_python` | `duckdb` | **100.0% (4/4)** | 4 / 0 / 0 | 173,056 / 173,056 | 9.41s | $0.00 |
-| 2026-12-16 | **LIVE** | `gemini_interactions: gemini-4-neon / gemini-4-hydrogen` | `local_python` | `duckdb` | **100.0% (4/4)** | 2 / 1 / 1 *(Waves 0–1 resumed from checkpoint)* | 173,056 / 173,056 | 416.08s *(Waves 2–3)* | $0.3825 *(Waves 2–3)* |
+| 2026-12-16 | **DRY-RUN** | `dry-run (offline)` | `local_python` | `duckdb` | **100.0% (4/4)** | 4 / 0 / 0 / 0 | 173,056 / 173,056 | 9.41s | $0.00 |
+| 2026-12-16 | **LIVE** | `gemini_interactions: gemini-4-neon / gemini-4-hydrogen` | `local_python` | `duckdb` | **100.0% (4/4)** | 2 / 1 / 1 / 0 *(Waves 0–1 resumed)* | 173,056 / 173,056 | 416.08s *(Waves 2–3)* | $0.3825 *(Waves 2–3)* |
+| 2026-12-16 | **LIVE** | `gemini_interactions: gemini-3.8-flash` (homogeneous) | `local_python` | `duckdb` | **50.0% (2/4)** | 0 / 2 / 0 / 2 | 95,360 / 173,056 | 2,366.82s | $2.3028 |
 
-### Real-World Parity Escalation Case Study (Live Run)
-During the live run of Wave 2 (`02_hmeq_feature_engineering`, 5,960 rows × 13 columns = 77,480 cells), `gemini-4-hydrogen` produced clean code that matched **99.997%** of cells — but DuckDB caught **2 single mismatched cells** (`loan_id=942` and `loan_id=2925`):
-- **Root cause diagnosed by `gemini-4-neon` (`thinking_level="xhigh"`):** `pandas.Series.round(4)` uses `np.rint(x * 1e4) / 1e4` (float64 round-half-to-even), which diverged in opposite directions from exact decimal binary64 rounding (`round(x, 4)`) at exact decimal half-points (`3793/4000 = 0.94825` and `3803/4000 = 0.95075`).
-- **Outcome:** Escalation #1 replaced `Series.round(4)` with exact rounding + `float_precision="round_trip"`, immediately achieving **100.0% (77,480 / 77,480 cells, 0 bad cells)** (`cert_sha256=4e72ffc277cf345a`).
+### Key Benchmark Insights & Failure Taxonomy (Live Runs)
+1. **The "2 Cells Out of 77,480" IEEE 754 Rounding Trap (`02_hmeq_feature_engineering`):** Both configurations hit **99.997%** cell parity (`5,958 / 5,960` rows, `2` bad cells on `loan_id=942` and `loan_id=2925`) due to `pandas.Series.round(4)` (`np.rint(x * 1e4) / 1e4` float64 round-half-to-even) diverging in opposite directions from Python's exact decimal `round(x, 4)` at exact half-points (`3793/4000 = 0.94825`, `3803/4000 = 0.95075`).
+   - **`gemini-4-neon` (`thinking_level="xhigh"`)** diagnosed the exact binary64 rounding mechanism on Escalation #1 and hit **100.0% (77,480 / 77,480 cells, 0 bad cells)** (`cert_sha256=4e72ffc277cf345a`).
+   - **`gemini-3.8-flash`** failed to diagnose the half-point divergence across all 6 attempts (4 worker + 2 escalation) and was safely blocked for human review by the deterministic DuckDB parity judge.
+2. **Tiered Economics (Why Cheaper Models Often Cost More):** Despite much lower per-token pricing, homogeneous `gemini-3.8-flash` burned 4.35M input tokens across 19 repair/escalation attempts (**$2.30**, 39 min, 50% parity), whereas tiered `gemini-4-neon` + `gemini-4-hydrogen` achieved **100% parity** in a fraction of the time and cost.
+3. **Failure Modes Observed on Homogeneous Flash:** Missing required `run_local()` entrypoint on early attempts (repaired on Waves 0–1), unresolved `SyntaxError` on Wave 3, and inability to diagnose subtle IEEE 754 float64 rounding semantics without frontier reasoning.
 
 ---
 
