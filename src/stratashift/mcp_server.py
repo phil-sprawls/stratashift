@@ -16,11 +16,16 @@ from pathlib import Path
 from typing import Any
 
 from stratashift import __version__
-from stratashift.governance import ShadowDualRunTracker, TableCutoverRegistry
+from stratashift.governance import (
+    ForensicPruner,
+    ShadowDualRunTracker,
+    TableCutoverRegistry,
+    load_runtime_telemetry,
+)
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
 from stratashift.parity.spark_parity import generate_spark_parity_sql
-from stratashift.plugins import DAGWavePlanner, registry
+from stratashift.plugins import DAGWavePlanner, MPrintDeobfuscator, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
 from stratashift.plugins.sas_log_analyzer import analyze_sas_log, extract_mprint_code
 from stratashift.probe import EnvironmentProber, build_adapted_config
@@ -168,6 +173,41 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "stratashift_mprint_expand",
+        "description": (
+            "De-obfuscate dynamic SAS %MACRO / CALL EXECUTE scripts by pairing them with MPRINT/MFILE/SYMBOLGEN "
+            "runtime logs, uncovering hidden table lineage and promoting Tier B units to Tier A."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_dir": {"type": "string"},
+                "output_dir": {"type": "string"},
+                "logs_dir": {"type": "string"},
+            },
+            "required": ["source_dir", "output_dir"],
+        },
+    },
+    {
+        "name": "stratashift_forensic_prune",
+        "description": (
+            "Kill-Before-Convert Forensic Pruner: intersect static SAS DAG lineage with scheduler/audit runtime "
+            "telemetry (CSV/JSON) to flag dead code, copy-paste clones, orphan sinks & regulatory holds while "
+            "protecting transitive upstream dependencies."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_dir": {"type": "string"},
+                "run_log": {"type": "string"},
+                "inactivity_threshold_days": {"type": "integer", "default": 365},
+                "cost_per_unit_usd": {"type": "number", "default": 5000.0},
+                "project_name": {"type": "string", "default": "enterprise-migration"},
+            },
+            "required": ["source_dir", "run_log"],
+        },
+    },
 ]
 
 
@@ -309,6 +349,31 @@ class StrataShiftMCPServer:
                 "profile": env_profile.model_dump(mode="json"),
                 "adapted_config": adapted.model_dump(mode="json"),
             }
+
+        if name == "stratashift_mprint_expand":
+            deob = MPrintDeobfuscator()
+            report = deob.expand_estate(
+                source_dir=Path(arguments["source_dir"]),
+                output_dir=Path(arguments["output_dir"]),
+                logs_dir=Path(arguments["logs_dir"]) if arguments.get("logs_dir") else None,
+            )
+            return report.model_dump(mode="json")
+
+        if name == "stratashift_forensic_prune":
+            units = registry.get_source("sas").discover(Path(arguments["source_dir"]))
+            plan = DAGWavePlanner().build_plan(
+                project_name=arguments.get("project_name", "enterprise-migration"),
+                source_platform="sas",
+                target_platform="databricks",
+                units=units,
+            )
+            tel = load_runtime_telemetry(Path(arguments["run_log"]))
+            pruner = ForensicPruner(
+                inactivity_threshold_days=int(arguments.get("inactivity_threshold_days", 365)),
+                cost_per_unit_usd=float(arguments.get("cost_per_unit_usd", 5000.0)),
+            )
+            rep = pruner.evaluate(plan, tel)
+            return rep.model_dump(mode="json")
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

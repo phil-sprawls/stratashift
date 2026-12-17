@@ -626,3 +626,96 @@ class EnvironmentProfile(BaseModel):
     databricks_catalogs: list[str] = Field(default_factory=list)
     databricks_fmapi_endpoints: list[str] = Field(default_factory=list)
     checks: list[ProbeCheckResult] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# v0.5.0 MPRINT Dynamic Macro De-Obfuscator & Kill-Before-Convert Pruner Models
+# ---------------------------------------------------------------------------
+
+
+class MPrintExpansionResult(BaseModel):
+    """Before/after analysis of a SAS script de-obfuscated via MPRINT / CALL EXECUTE logs."""
+
+    unit_id: str
+    source_path: str
+    log_path: str
+    expanded_path: str = ""
+    raw_disposition: MigrationDisposition
+    expanded_disposition: MigrationDisposition
+    promoted_tier: bool = False
+    mprint_lines_captured: int = 0
+    call_execute_lines_captured: int = 0
+    macros_expanded: list[str] = Field(default_factory=list)
+    resolved_symbols: dict[str, str] = Field(default_factory=dict)
+    newly_discovered_inputs: list[str] = Field(default_factory=list)
+    newly_discovered_outputs: list[str] = Field(default_factory=list)
+    log_anomaly_count: int = 0
+    summary: str = ""
+
+
+class MPrintBatchReport(BaseModel):
+    """Aggregate report across a SAS estate processed by MPrintDeobfuscator."""
+
+    total_scripts_scanned: int = 0
+    scripts_with_logs: int = 0
+    scripts_expanded: int = 0
+    tier_b_promoted_to_tier_a: int = 0
+    total_newly_discovered_tables: int = 0
+    results: list[MPrintExpansionResult] = Field(default_factory=list)
+
+
+class RuntimeTelemetryEntry(BaseModel):
+    """Normalized execution & access telemetry record (Autosys, Control-M, LSF, SAS Audit)."""
+
+    identifier: str = Field(description="Script path, filename, or unit_id from scheduler export.")
+    last_run_date: str | None = None
+    run_count_12m: int = 0
+    avg_runtime_sec: float = 0.0
+    downstream_reads_12m: int | None = None
+    is_regulatory_hold: bool = False
+    scheduler_job_name: str = ""
+    notes: str = ""
+
+
+class PruneDecision(str, Enum):
+    """Forensic pruning verdict for a SAS migration unit."""
+
+    KEEP_ACTIVE = "keep_active"
+    RETIRE_DEAD = "retire_dead"
+    RETIRE_DUPLICATE = "retire_duplicate"
+    RETIRE_ORPHAN_SINK = "retire_orphan_sink"
+    ARCHIVE_REGULATORY_HOLD = "archive_regulatory_hold"
+
+
+class PruneUnitVerdict(BaseModel):
+    """Per-script forensic pruning decision with full dependency & cost evidence."""
+
+    unit_id: str
+    source_path: str
+    wave_index: int = 0
+    decision: PruneDecision
+    reason: str
+    last_run_date: str | None = None
+    days_since_last_run: int | None = None
+    run_count_12m: int = 0
+    duplicate_of_unit_id: str | None = None
+    protected_by_downstream: list[str] = Field(default_factory=list)
+    estimated_cost_saved_usd: float = 0.0
+
+
+class PruneReport(BaseModel):
+    """Estate-wide Kill-Before-Convert Forensic Pruning report."""
+
+    project_name: str
+    as_of_date: str
+    inactivity_threshold_days: int = 365
+    cost_per_unit_usd: float = 5000.0
+    total_units: int = 0
+    keep_count: int = 0
+    retire_dead_count: int = 0
+    retire_duplicate_count: int = 0
+    retire_orphan_count: int = 0
+    archive_hold_count: int = 0
+    prunable_percentage: float = 0.0
+    estimated_total_savings_usd: float = 0.0
+    verdicts: list[PruneUnitVerdict] = Field(default_factory=list)

@@ -1,0 +1,9 @@
+identifier,last_run_date,run_count_12m,avg_runtime_sec,downstream_reads_12m,is_regulatory_hold,scheduler_job_name,notes
+01_ingest_customers.sas,2026-12-15,365,42.5,1200,false,AUTOSYS_CUST_DAILY,Daily customer ingestion
+02_tx_aggregation.sas,2026-12-15,365,61.0,980,false,AUTOSYS_TX_DAILY,Daily transaction rollup
+03_risk_scoring.sas,2026-12-15,365,85.2,640,false,AUTOSYS_RISK_SCORE,Core risk scoring job
+04_executive_summary.sas,2026-12-15,52,28.0,410,false,AUTOSYS_EXEC_WKLY,Weekly executive dashboard feed
+legacy_ad_hoc_2022.sas,2023-06-12,0,12.0,0,false,,Abandoned ad-hoc analysis
+03_risk_scoring_v2_FINAL_bob.sas,,0,0,0,false,,Copy-paste shadow duplicate
+orphan_staging_report.sas,2026-11-30,12,18.0,0,false,AUTOSYS_OLD_RPT,Runs monthly but 0 BI/downstream reads
+annual_sox_audit_2024.sas,2024-12-31,0,120.0,0,true,AUTOSYS_SOX_HOLD,Retain in cold archive for 7-yr SOX hold

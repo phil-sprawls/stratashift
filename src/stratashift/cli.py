@@ -16,6 +16,7 @@ from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
 from stratashift.config import MigrationConfig, ParityConfig, load_local_env
 from stratashift.governance import (
+    ForensicPruner,
     LineageActionEngine,
     RootSourceCatalog,
     ShadowDualRunTracker,
@@ -25,8 +26,11 @@ from stratashift.governance import (
     export_actions_github_json,
     export_actions_jira_csv,
     export_actions_markdown,
+    export_prune_csv,
     generate_action_board_html,
+    generate_prune_html,
     load_ownership_overlay,
+    load_runtime_telemetry,
     load_sources_overlay,
     sync_uc_routing_views,
 )
@@ -39,7 +43,12 @@ from stratashift.models import (
 )
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
-from stratashift.plugins import DAGWavePlanner, registry
+from stratashift.plugins import (
+    DAGWavePlanner,
+    MPrintDeobfuscator,
+    generate_mprint_capture_wrapper,
+    registry,
+)
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
 from stratashift.probe import EnvironmentProber, build_adapted_config, generate_probe_html
 from stratashift.reporting import ReportGenerator, generate_discovery_html
@@ -1031,6 +1040,128 @@ def probe_cmd(
         json_out.parent.mkdir(parents=True, exist_ok=True)
         json_out.write_text(env_profile.model_dump_json(indent=2), encoding="utf-8")
         console.print(f"[green]Wrote JSON probe profile ->[/green] {json_out}")
+
+
+# ---------------------------------------------------------------------------
+# v0.5.0 MPRINT Dynamic Macro De-Obfuscator (`stratashift mprint ...`)
+# ---------------------------------------------------------------------------
+
+mprint_app = typer.Typer(
+    help="De-obfuscate dynamic SAS %MACRO / CALL EXECUTE code using runtime MPRINT/MFILE logs.",
+    no_args_is_help=True,
+)
+app.add_typer(mprint_app, name="mprint")
+
+
+@mprint_app.command("wrapper")
+def mprint_wrapper(
+    script_path: str = typer.Argument("my_dynamic_job.sas", help="Path to the SAS script to wrap."),
+    output_dir: str = typer.Option("/tmp/stratashift_mprint", "--output-dir", "-o"),
+) -> None:
+    """Print a zero-side-effect SAS OPTIONS MPRINT MFILE capture wrapper snippet."""
+    console.print(generate_mprint_capture_wrapper(script_path=script_path, output_dir=output_dir))
+
+
+@mprint_app.command("expand")
+def mprint_expand(
+    source_dir: Path = typer.Argument(..., exists=True, help="Directory of raw legacy .sas scripts."),
+    out_dir: Path = typer.Option(Path("./expanded_sas"), "--out-dir", "-o", help="Output directory for de-obfuscated .sas scripts."),
+    logs_dir: Path | None = typer.Option(None, "--logs-dir", help="Optional separate directory containing .log/.mfile outputs."),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Optional JSON report path."),
+) -> None:
+    """Pair raw SAS scripts with MPRINT/CALL EXECUTE runtime logs to promote Tier B -> Tier A."""
+    deob = MPrintDeobfuscator()
+    report = deob.expand_estate(source_dir=source_dir, output_dir=out_dir, logs_dir=logs_dir)
+
+    table = Table(title="StrataShift MPRINT Dynamic Macro De-Obfuscation", header_style="bold cyan")
+    table.add_column("Unit")
+    table.add_column("Disposition")
+    table.add_column("MPRINT / CALL EXEC", justify="right")
+    table.add_column("New Tables Uncovered")
+    table.add_column("Summary")
+
+    for r in report.results:
+        disp = (
+            f"[bold green]{r.raw_disposition.value} -> {r.expanded_disposition.value}[/bold green]"
+            if r.promoted_tier
+            else f"{r.raw_disposition.value} -> {r.expanded_disposition.value}"
+        )
+        new_tbls = ", ".join(r.newly_discovered_inputs + r.newly_discovered_outputs) or "—"
+        table.add_row(
+            r.unit_id,
+            disp,
+            f"{r.mprint_lines_captured} / {r.call_execute_lines_captured}",
+            new_tbls,
+            r.summary,
+        )
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Scanned: [bold]{report.total_scripts_scanned}[/bold]  |  "
+            f"Expanded: [bold cyan]{report.scripts_expanded}[/bold cyan]  |  "
+            f"Promoted Tier B -> A: [bold green]{report.tier_b_promoted_to_tier_a}[/bold green]  |  "
+            f"New Hidden Tables: [bold yellow]{report.total_newly_discovered_tables}[/bold yellow]\n"
+            f"Output Estate: {out_dir}",
+            title="MPRINT De-Obfuscation Summary",
+        )
+    )
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# v0.5.0 Kill-Before-Convert Forensic Pruner (`stratashift prune ...`)
+# ---------------------------------------------------------------------------
+
+
+@app.command("prune")
+def prune_cmd(
+    source_dir: Path = typer.Argument(..., exists=True, help="Legacy SAS directory to audit."),
+    run_log: Path = typer.Option(..., "--run-log", "-r", exists=True, help="CSV or JSON scheduler/audit runtime telemetry export."),
+    inactive_days: int = typer.Option(365, "--inactive-days", help="Days since last execution to classify as dead."),
+    cost_per_unit: float = typer.Option(5000.0, "--cost-per-unit", help="Estimated migration cost per script (USD)."),
+    project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
+    out_dir: Path = typer.Option(Path("./prune_out"), "--out-dir", "-o"),
+) -> None:
+    """Intersect static SAS lineage with runtime execution logs to retire dead, duplicate & orphan scripts."""
+    units = registry.get_source("sas").discover(source_dir)
+    plan = DAGWavePlanner().build_plan(
+        project_name=project_name,
+        source_platform="sas",
+        target_platform="databricks",
+        units=units,
+    )
+    telemetry = load_runtime_telemetry(run_log)
+    pruner = ForensicPruner(
+        inactivity_threshold_days=inactive_days,
+        cost_per_unit_usd=cost_per_unit,
+    )
+    report = pruner.evaluate(plan, telemetry)
+    pruned_plan = pruner.build_pruned_wave_plan(plan, report)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = export_prune_csv(report, out_dir / "prune_manifest.csv")
+    html_path = generate_prune_html(report, out_dir / "forensic_pruning_scorecard.html")
+    plan_path = out_dir / "pruned_wave_plan.json"
+    plan_path.write_text(pruned_plan.model_dump_json(indent=2), encoding="utf-8")
+    report_path = out_dir / "prune_report.json"
+    report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    console.print(
+        Panel.fit(
+            f"Total Units : [bold]{report.total_units}[/bold]  |  "
+            f"Keep Active : [bold green]{report.keep_count}[/bold green]  |  "
+            f"Prunable : [bold red]{report.prunable_percentage:.1f}%[/bold red] "
+            f"(Dead={report.retire_dead_count}, Dup={report.retire_duplicate_count}, "
+            f"Orphan={report.retire_orphan_count}, Hold={report.archive_hold_count})\n"
+            f"Est. Day-1 Savings : [bold cyan]${report.estimated_total_savings_usd:,.0f}[/bold cyan]\n"
+            f"Scorecard HTML     : {html_path}\n"
+            f"Pruned Wave Plan   : {plan_path}\n"
+            f"Sign-Off CSV       : {csv_path}",
+            title=f"StrataShift Kill-Before-Convert Forensic Pruner — {project_name}",
+        )
+    )
 
 
 if __name__ == "__main__":

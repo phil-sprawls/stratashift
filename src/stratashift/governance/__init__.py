@@ -24,6 +24,12 @@ from stratashift.governance.action_engine import (
     generate_action_board_html,
     load_ownership_overlay,
 )
+from stratashift.governance.forensic_pruner import (
+    ForensicPruner,
+    export_prune_csv,
+    generate_prune_html,
+    load_runtime_telemetry,
+)
 from stratashift.governance.root_sources import (
     RootSourceCatalog,
     RootSourcesOverlay,
@@ -38,6 +44,7 @@ from stratashift.governance.table_registry import (
 
 __all__ = [
     "CohortOwnership",
+    "ForensicPruner",
     "LineageActionEngine",
     "OwnershipOverlay",
     "RootSourceCatalog",
@@ -51,8 +58,11 @@ __all__ = [
     "export_actions_github_json",
     "export_actions_jira_csv",
     "export_actions_markdown",
+    "export_prune_csv",
     "generate_action_board_html",
+    "generate_prune_html",
     "load_ownership_overlay",
+    "load_runtime_telemetry",
     "load_sources_overlay",
     "sync_uc_routing_views",
 ]
