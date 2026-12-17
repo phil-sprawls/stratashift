@@ -427,4 +427,4 @@ def test_mcp_server_all_tools_and_stdio_loop(
     assert len(out_msgs) == 3
     assert out_msgs[0]["error"]["code"] == -32700
     assert out_msgs[1]["id"] == 1 and out_msgs[1]["result"]["serverInfo"]["name"] == "stratashift"
-    assert out_msgs[2]["id"] == 2 and len(out_msgs[2]["result"]["tools"]) == 13
+    assert out_msgs[2]["id"] == 2 and len(out_msgs[2]["result"]["tools"]) == 15

@@ -21,12 +21,15 @@ from stratashift.governance import (
     ForensicPruner,
     ShadowDualRunTracker,
     TableCutoverRegistry,
+    generate_compliance_dossier,
     load_runtime_telemetry,
 )
+from stratashift.models import ComplianceFramework
 from stratashift.notebook import SelfServiceSession
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
 from stratashift.parity.spark_parity import generate_spark_parity_sql
+from stratashift.parity.statistical_parity import StatisticalParityConfig, StatisticalParityEngine
 from stratashift.plugins import DAGWavePlanner, MPrintDeobfuscator, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
 from stratashift.plugins.sas_log_analyzer import analyze_sas_log, extract_mprint_code
@@ -249,6 +252,51 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "user_id": {"type": "string"},
             },
             "required": ["source_path"],
+        },
+    },
+    {
+        "name": "stratashift_verify_statistical_parity",
+        "description": (
+            "Run Tier-C statistical equivalence verification (KS-test, PSI, quantile bands, ROC-AUC, RMSE, "
+            "Spearman rank correlation, and regression parameter tolerances) for SAS statistical PROC outputs."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "legacy_file": {"type": "string"},
+                "target_file": {"type": "string"},
+                "proc_family": {"type": "string", "default": "PROC LOGISTIC"},
+                "unit_id": {"type": "string", "default": "stat_unit"},
+                "dataset_name": {"type": "string"},
+                "numeric_columns": {"type": "array", "items": {"type": "string"}},
+                "key_columns": {"type": "array", "items": {"type": "string"}},
+                "score_column": {"type": "string"},
+                "target_column": {"type": "string"},
+                "parameter_key_column": {"type": "string"},
+                "max_ks_stat": {"type": "number", "default": 0.05},
+                "max_psi": {"type": "number", "default": 0.10},
+                "max_auc_delta": {"type": "number", "default": 0.002},
+                "state_db": {"type": "string"},
+            },
+            "required": ["legacy_file", "target_file"],
+        },
+    },
+    {
+        "name": "stratashift_generate_compliance_dossier",
+        "description": (
+            "Compile a regulator-ready SR 11-7 / SOX 404 / FDA 21 CFR Part 11 Compliance Dossier "
+            "(HTML + JSON evidence bundle + SHA256SUMS.txt manifest) from a StrataShift StateStore."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_db": {"type": "string"},
+                "output_dir": {"type": "string"},
+                "framework": {"type": "string", "default": "SR_11_7"},
+                "project_name": {"type": "string"},
+                "waivers_file": {"type": "string"},
+            },
+            "required": ["state_db", "output_dir"],
         },
     },
 ]
@@ -484,6 +532,44 @@ class StrataShiftMCPServer:
                     for r in conv_list
                 ],
             }
+
+        if name == "stratashift_verify_statistical_parity":
+            cfg = StatisticalParityConfig(
+                max_ks_stat=float(arguments.get("max_ks_stat", 0.05)),
+                max_psi=float(arguments.get("max_psi", 0.10)),
+                max_auc_delta=float(arguments.get("max_auc_delta", 0.002)),
+            )
+            stat_eng = StatisticalParityEngine(cfg)
+            leg_p = Path(arguments["legacy_file"])
+            tgt_p = Path(arguments["target_file"])
+            scert = stat_eng.compare_files(
+                unit_id=str(arguments.get("unit_id", "stat_unit")),
+                dataset_name=str(arguments.get("dataset_name") or leg_p.stem),
+                legacy_path=leg_p,
+                target_path=tgt_p,
+                proc_family=str(arguments.get("proc_family", "PROC LOGISTIC")),
+                numeric_columns=arguments.get("numeric_columns"),
+                key_columns=arguments.get("key_columns"),
+                score_column=arguments.get("score_column"),
+                target_column=arguments.get("target_column"),
+                parameter_key_column=arguments.get("parameter_key_column"),
+            )
+            if arguments.get("state_db"):
+                StateStore(Path(arguments["state_db"])).save_stat_certificate(scert)
+            return scert.model_dump(mode="json")
+
+        if name == "stratashift_generate_compliance_dossier":
+            store = StateStore(Path(arguments["state_db"]))
+            fw = ComplianceFramework(str(arguments.get("framework", "SR_11_7")).upper())
+            extra_w = load_parity_waivers(Path(arguments["waivers_file"])) if arguments.get("waivers_file") else []
+            dossier = generate_compliance_dossier(
+                store,
+                output_dir=Path(arguments["output_dir"]),
+                framework=fw,
+                project_name=arguments.get("project_name"),
+                extra_waivers=extra_w,
+            )
+            return dossier.model_dump(mode="json")
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

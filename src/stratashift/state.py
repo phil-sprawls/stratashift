@@ -22,6 +22,7 @@ from stratashift.models import (
     RootSourceEntry,
     SelfServiceReceipt,
     ShadowRunRecord,
+    StatisticalParityCertificate,
     SwarmTaskEvent,
     TableRegistryEntry,
     UnitStatus,
@@ -142,6 +143,17 @@ class StateStore:
                     parity_passed INTEGER,
                     payload_json TEXT NOT NULL,
                     recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS statistical_parity_certificates (
+                    certificate_id TEXT PRIMARY KEY,
+                    unit_id TEXT NOT NULL,
+                    dataset_name TEXT NOT NULL,
+                    proc_family TEXT NOT NULL,
+                    passed INTEGER NOT NULL,
+                    overall_score REAL NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    verified_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
@@ -606,8 +618,51 @@ class StateStore:
             ).fetchall()
             return [SelfServiceReceipt.model_validate_json(r["payload_json"]) for r in rows]
 
+    # ------------------------------------------------------------------
+    # v0.8.0 Tier-C Statistical Parity Certificates Persistence
+    # ------------------------------------------------------------------
+
+    def save_stat_certificate(self, cert: StatisticalParityCertificate) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO statistical_parity_certificates (
+                    certificate_id, unit_id, dataset_name, proc_family,
+                    passed, overall_score, payload_json, verified_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(certificate_id) DO UPDATE SET
+                    passed = excluded.passed,
+                    overall_score = excluded.overall_score,
+                    payload_json = excluded.payload_json,
+                    verified_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    cert.certificate_id,
+                    cert.unit_id,
+                    cert.dataset_name,
+                    cert.proc_family,
+                    1 if cert.passed else 0,
+                    cert.overall_score,
+                    cert.model_dump_json(),
+                ),
+            )
+
+    def list_stat_certificates(self, unit_id: str | None = None) -> list[StatisticalParityCertificate]:
+        with self._connect() as conn:
+            if unit_id:
+                rows = conn.execute(
+                    "SELECT payload_json FROM statistical_parity_certificates WHERE unit_id = ? ORDER BY verified_at DESC",
+                    (unit_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT payload_json FROM statistical_parity_certificates ORDER BY verified_at DESC, certificate_id ASC"
+                ).fetchall()
+            return [StatisticalParityCertificate.model_validate_json(r["payload_json"]) for r in rows]
+
     def export_audit_bundle(self, destination: Path) -> Path:
-        """Export the full migration state, root sources, table registry, shadow runs, distilled rules, receipts, certificates & events."""
+        """Export the full migration state, root sources, table registry, shadow runs, distilled rules, receipts, stat & deterministic certificates & events."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         plan = self.load_wave_plan()
         contract = self.load_contract()
@@ -625,6 +680,9 @@ class StateStore:
                 s.model_dump(mode="json") for s in self.list_self_service_receipts()
             ],
             "certificates": [c.model_dump(mode="json") for c in self.list_certificates()],
+            "statistical_parity_certificates": [
+                sc.model_dump(mode="json") for sc in self.list_stat_certificates()
+            ],
             "events": [e.model_dump(mode="json") for e in self.list_events(limit=1000)],
         }
         destination.write_text(json.dumps(bundle, indent=2), encoding="utf-8")

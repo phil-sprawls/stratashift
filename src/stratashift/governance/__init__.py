@@ -24,6 +24,10 @@ from stratashift.governance.action_engine import (
     generate_action_board_html,
     load_ownership_overlay,
 )
+from stratashift.governance.compliance_dossier import (
+    generate_compliance_dossier,
+    render_compliance_dossier_html,
+)
 from stratashift.governance.forensic_pruner import (
     ForensicPruner,
     export_prune_csv,
@@ -60,9 +64,11 @@ __all__ = [
     "export_actions_markdown",
     "export_prune_csv",
     "generate_action_board_html",
+    "generate_compliance_dossier",
     "generate_prune_html",
     "load_ownership_overlay",
     "load_runtime_telemetry",
     "load_sources_overlay",
+    "render_compliance_dossier_html",
     "sync_uc_routing_views",
 ]

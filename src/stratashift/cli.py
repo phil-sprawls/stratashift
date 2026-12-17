@@ -29,6 +29,7 @@ from stratashift.governance import (
     export_actions_markdown,
     export_prune_csv,
     generate_action_board_html,
+    generate_compliance_dossier,
     generate_prune_html,
     load_ownership_overlay,
     load_runtime_telemetry,
@@ -36,6 +37,7 @@ from stratashift.governance import (
     sync_uc_routing_views,
 )
 from stratashift.models import (
+    ComplianceFramework,
     MigrationDisposition,
     ParityCertificate,
     RootAcquisitionState,
@@ -45,6 +47,7 @@ from stratashift.models import (
 from stratashift.notebook import SelfServiceSession
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
+from stratashift.parity.statistical_parity import StatisticalParityConfig, StatisticalParityEngine
 from stratashift.plugins import (
     DAGWavePlanner,
     MPrintDeobfuscator,
@@ -1404,6 +1407,135 @@ def receipts_cmd(
             json.dumps([r.model_dump(mode="json") for r in receipts], indent=2),
             encoding="utf-8",
         )
+
+
+# ---------------------------------------------------------------------------
+# v0.8.0 Tier-C Statistical Parity & SR 11-7 / SOX / FDA Compliance Dossier
+# ---------------------------------------------------------------------------
+
+
+@app.command("verify-stat")
+def verify_stat_cmd(
+    legacy_file: Path = typer.Argument(..., exists=True, help="SAS baseline statistical output (.csv, .parquet, .sas7bdat)."),
+    target_file: Path = typer.Argument(..., exists=True, help="Migrated Databricks/Python statistical output."),
+    proc_family: str = typer.Option("PROC LOGISTIC", "--proc-family", help="SAS PROC family label (e.g. PROC LOGISTIC, PROC GLM, PROC MIXED)."),
+    unit_id: str = typer.Option("stat_unit", "--unit-id"),
+    dataset_name: str | None = typer.Option(None, "--dataset-name"),
+    columns: str = typer.Option("", "--columns", help="Comma-separated numeric columns to evaluate (default: auto-detect)."),
+    key_columns: str = typer.Option("", "--key-columns", help="Comma-separated key columns for row alignment."),
+    score_column: str | None = typer.Option(None, "--score-column", help="Predicted probability/score column for AUC, RMSE & Spearman rho."),
+    target_column: str | None = typer.Option(None, "--target-column", help="Binary label column (0/1) for ROC-AUC parity."),
+    parameter_key_column: str | None = typer.Option(None, "--parameter-key-column", help="Parameter name column for regression coefficient tables."),
+    max_ks: float = typer.Option(0.05, "--max-ks"),
+    max_psi: float = typer.Option(0.10, "--max-psi"),
+    max_auc_delta: float = typer.Option(0.002, "--max-auc-delta"),
+    max_rmse: float = typer.Option(0.01, "--max-rmse"),
+    min_rank_corr: float = typer.Option(0.995, "--min-rank-corr"),
+    state_db: Path | None = typer.Option(None, "--state-db", help="Optional StateStore DB to persist the sealed statistical certificate."),
+    out_json: Path | None = typer.Option(None, "--out-json", help="Optional output path for StatisticalParityCertificate JSON."),
+) -> None:
+    """Run Tier-C statistical equivalence gates (KS, PSI, quantiles, ROC-AUC, RMSE, Spearman, parameter tolerances)."""
+    cfg = StatisticalParityConfig(
+        max_ks_stat=max_ks,
+        max_psi=max_psi,
+        max_auc_delta=max_auc_delta,
+        max_rmse=max_rmse,
+        min_rank_corr=min_rank_corr,
+    )
+    engine = StatisticalParityEngine(cfg)
+    col_list = [c.strip() for c in columns.split(",") if c.strip()] or None
+    key_list = [k.strip() for k in key_columns.split(",") if k.strip()] or None
+    cert = engine.compare_files(
+        unit_id=unit_id,
+        dataset_name=dataset_name or legacy_file.stem,
+        legacy_path=legacy_file,
+        target_path=target_file,
+        proc_family=proc_family,
+        numeric_columns=col_list,
+        key_columns=key_list,
+        score_column=score_column,
+        target_column=target_column,
+        parameter_key_column=parameter_key_column,
+    )
+
+    if state_db is not None:
+        StateStore(state_db).save_stat_certificate(cert)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(cert.model_dump_json(indent=2), encoding="utf-8")
+
+    table = Table(title=f"Tier-C Statistical Parity ({proc_family}) — {cert.dataset_name}", header_style="bold cyan")
+    table.add_column("Column")
+    table.add_column("Metric")
+    table.add_column("Value", justify="right")
+    table.add_column("Threshold", justify="right")
+    table.add_column("Status")
+    table.add_column("Details")
+    for m in cert.metrics:
+        status = "[bold green]PASS[/bold green]" if m.passed else "[bold red]FAIL[/bold red]"
+        table.add_row(m.column, m.metric_kind, f"{m.statistic:.6f}", f"{m.threshold:.6f}", status, m.note)
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Verdict     : {'[bold green]PASS[/bold green]' if cert.passed else '[bold red]FAIL[/bold red]'}  |  "
+            f"Score: [bold]{cert.overall_score * 100:.1f}%[/bold]\n"
+            f"SHA-256 Seal: [cyan]{cert.certificate_sha256}[/cyan]\n"
+            f"Summary     : {cert.diagnostic_summary}",
+            title=f"StatisticalParityCertificate ({cert.certificate_id})",
+        )
+    )
+    if not cert.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command("dossier")
+def dossier_cmd(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True, help="StrataShift SQLite StateStore."),
+    framework: str = typer.Option("SR_11_7", "--framework", "-f", help="SR_11_7, SOX_404, FDA_21_CFR_11, or GENERAL_AUDIT."),
+    out_dir: Path = typer.Option(Path("./compliance_dossier"), "--out-dir", "-o"),
+    project_name: str | None = typer.Option(None, "--project", "-p"),
+    waivers_file: Path | None = typer.Option(None, "--waivers", help="Optional parity_waivers.yaml to include."),
+) -> None:
+    """Compile a regulator-ready SR 11-7 / SOX / FDA Compliance Dossier (HTML + JSON + SHA256SUMS.txt)."""
+    try:
+        fw = ComplianceFramework(framework.strip().upper())
+    except ValueError as exc:
+        raise typer.BadParameter(f"Unsupported framework '{framework}'. Choose SR_11_7, SOX_404, FDA_21_CFR_11, or GENERAL_AUDIT.") from exc
+
+    store = StateStore(state_db)
+    extra_waivers = load_parity_waivers(waivers_file) if waivers_file else []
+    dossier = generate_compliance_dossier(
+        store,
+        output_dir=out_dir,
+        framework=fw,
+        project_name=project_name,
+        extra_waivers=extra_waivers,
+    )
+
+    table = Table(title=f"Compliance Controls — {fw.value}", header_style="bold cyan")
+    table.add_column("Control")
+    table.add_column("Objective")
+    table.add_column("Status")
+    table.add_column("Evidence", justify="right")
+    table.add_column("Summary")
+    for c in dossier.controls:
+        st = (
+            "[bold green]PASS[/bold green]"
+            if c.status == "PASS"
+            else ("[yellow]WARN[/yellow]" if c.status == "WARN" else "[bold red]FAIL[/bold red]")
+        )
+        table.add_row(c.control_id, c.title, st, str(c.evidence_count), c.summary)
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Readiness      : [bold cyan]{dossier.overall_readiness}[/bold cyan]\n"
+            f"HTML Dossier   : {dossier.artifacts['html']}\n"
+            f"JSON Evidence  : {dossier.artifacts['json']}\n"
+            f"SHA-256 Sums   : {dossier.artifacts['sha256sums']}\n"
+            f"Manifest Seal  : {dossier.manifest_sha256}",
+            title=f"StrataShift Compliance Dossier ({dossier.dossier_id})",
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -295,7 +295,7 @@ def test_spark_parity_sql_and_mcp_server_roundtrip() -> None:
     assert init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "stratashift"
 
     list_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-    assert list_resp is not None and len(list_resp["result"]["tools"]) == 13
+    assert list_resp is not None and len(list_resp["result"]["tools"]) == 15
 
     call_resp = mcp.handle_request(
         {

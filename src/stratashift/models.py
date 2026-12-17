@@ -834,3 +834,97 @@ class NotebookConversionResult(BaseModel):
     def _repr_html_(self) -> str:
         """Auto-render interactive parity scorecard inside Jupyter & Databricks notebooks."""
         return self.html_card
+
+
+# ---------------------------------------------------------------------------
+# v0.8.0 Tier-C Statistical Parity & SR 11-7 / SOX / FDA Compliance Dossier
+# ---------------------------------------------------------------------------
+
+
+class StatParityMetricResult(BaseModel):
+    """Single statistical equivalence test result (KS, PSI, quantile band, AUC, RMSE, Spearman)."""
+
+    column: str
+    metric_kind: str = Field(
+        description="'ks_test', 'psi', 'quantile_band', 'roc_auc_delta', 'rmse', 'spearman_rho', or 'parameter_tolerance'"
+    )
+    statistic: float
+    p_value: float | None = None
+    threshold: float
+    passed: bool
+    details: dict[str, Any] = Field(default_factory=dict)
+    note: str = ""
+
+
+class StatisticalParityCertificate(BaseModel):
+    """Cryptographically sealed Tier-C statistical equivalence certificate for SAS stat PROCs."""
+
+    certificate_id: str
+    unit_id: str
+    dataset_name: str
+    proc_family: str = "GENERIC_STAT"
+    verified_at: datetime = Field(default_factory=utc_now)
+    passed: bool
+    overall_score: float = Field(ge=0.0, le=1.0)
+    legacy_row_count: int = 0
+    target_row_count: int = 0
+    columns_evaluated: list[str] = Field(default_factory=list)
+    metrics: list[StatParityMetricResult] = Field(default_factory=list)
+    auc_legacy: float | None = None
+    auc_target: float | None = None
+    auc_delta: float | None = None
+    rmse: float | None = None
+    mean_abs_diff: float | None = None
+    max_abs_diff: float | None = None
+    rank_correlation: float | None = None
+    certificate_sha256: str = ""
+    diagnostic_summary: str = ""
+
+
+class ComplianceFramework(str, Enum):
+    """Supported regulatory audit dossier frameworks."""
+
+    SR_11_7 = "SR_11_7"
+    SOX_404 = "SOX_404"
+    FDA_21_CFR_11 = "FDA_21_CFR_11"
+    GENERAL_AUDIT = "GENERAL_AUDIT"
+
+
+class ComplianceControlCheck(BaseModel):
+    """Single regulatory control evaluation backed by cryptographic StrataShift evidence."""
+
+    control_id: str
+    framework: ComplianceFramework
+    title: str
+    status: str = Field(description="'PASS', 'WARN', or 'FAIL'")
+    evidence_count: int = 0
+    summary: str = ""
+
+
+class ComplianceDossier(BaseModel):
+    """One-click regulator-ready migration evidence dossier with SHA-256 integrity seal."""
+
+    dossier_id: str
+    project_name: str
+    framework: ComplianceFramework
+    generated_at: datetime = Field(default_factory=utc_now)
+    generated_by: str = "stratashift"
+    overall_readiness: str = Field(
+        description="'AUDIT_READY', 'CONDITIONAL_WAIVERS', or 'ACTION_REQUIRED'"
+    )
+    controls: list[ComplianceControlCheck] = Field(default_factory=list)
+    total_units: int = 0
+    verified_units: int = 0
+    deterministic_parity_certs: int = 0
+    deterministic_parity_passed: int = 0
+    statistical_parity_certs: int = 0
+    statistical_parity_passed: int = 0
+    signed_waivers: int = 0
+    shadow_burn_in_runs: int = 0
+    shadow_circuit_breaker_events: int = 0
+    root_sources_cataloged: int = 0
+    table_registry_entries: int = 0
+    distilled_rules: int = 0
+    self_service_receipts: int = 0
+    manifest_sha256: str = ""
+    artifacts: dict[str, str] = Field(default_factory=dict)
