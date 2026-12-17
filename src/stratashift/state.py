@@ -14,6 +14,7 @@ from pathlib import Path
 
 from stratashift.models import (
     ArchitectureContract,
+    DistilledRule,
     GeneratedArtifact,
     MigrationMetrics,
     MigrationUnit,
@@ -122,6 +123,15 @@ class StateStore:
                     circuit_breaker_triggered INTEGER NOT NULL DEFAULT 0,
                     payload_json TEXT NOT NULL,
                     recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS distilled_rules (
+                    rule_id TEXT PRIMARY KEY,
+                    hazard_code TEXT NOT NULL,
+                    helper_name TEXT NOT NULL,
+                    reuse_count INTEGER NOT NULL DEFAULT 0,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
@@ -520,8 +530,41 @@ class StateStore:
                 ).fetchall()
             return [ShadowRunRecord.model_validate_json(r["payload_json"]) for r in rows]
 
+    # ------------------------------------------------------------------
+    # v0.6.0 Distilled Deterministic Rules Persistence
+    # ------------------------------------------------------------------
+
+    def upsert_distilled_rule(self, rule: DistilledRule) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO distilled_rules (rule_id, hazard_code, helper_name, reuse_count, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    hazard_code = excluded.hazard_code,
+                    helper_name = excluded.helper_name,
+                    reuse_count = excluded.reuse_count,
+                    payload_json = excluded.payload_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    rule.rule_id,
+                    rule.hazard_code,
+                    rule.helper_name,
+                    rule.reuse_count,
+                    rule.model_dump_json(),
+                ),
+            )
+
+    def list_distilled_rules(self) -> list[DistilledRule]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM distilled_rules ORDER BY reuse_count DESC, rule_id ASC"
+            ).fetchall()
+            return [DistilledRule.model_validate_json(r["payload_json"]) for r in rows]
+
     def export_audit_bundle(self, destination: Path) -> Path:
-        """Export the full migration state, root sources, table registry, shadow runs, certificates, and event ledger."""
+        """Export the full migration state, root sources, table registry, shadow runs, distilled rules, certificates & events."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         plan = self.load_wave_plan()
         contract = self.load_contract()
@@ -534,6 +577,7 @@ class StateStore:
             "root_sources": [r.model_dump(mode="json") for r in self.list_root_sources()],
             "table_registry": [t.model_dump(mode="json") for t in self.list_table_entries()],
             "shadow_runs": [s.model_dump(mode="json") for s in self.list_shadow_runs()],
+            "distilled_rules": [d.model_dump(mode="json") for d in self.list_distilled_rules()],
             "certificates": [c.model_dump(mode="json") for c in self.list_certificates()],
             "events": [e.model_dump(mode="json") for e in self.list_events(limit=1000)],
         }

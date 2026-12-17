@@ -39,14 +39,40 @@ class GatewayConfig(BaseModel):
         "anthropic_gateway",
         "openai_gateway",
         "databricks_fmapi",
+        "azure_openai",
+        "aws_bedrock",
+        "vertex_ai",
     ] = Field(
         default="gemini_interactions",
         description=(
             "LLM transport backend: 'gemini_interactions' (Google GenAI SDK), "
             "'anthropic_gateway' (Anthropic Messages API via Enterprise AI Gateway), "
             "'openai_gateway' (OpenAI Chat Completions-compatible Enterprise AI Gateway), "
-            "or 'databricks_fmapi' (in-VPC Databricks Foundation Model API serving endpoints)."
+            "'databricks_fmapi' (in-VPC Databricks Foundation Model API), "
+            "'azure_openai' (Azure OpenAI Service deployment), "
+            "'aws_bedrock' (AWS Bedrock Converse API via IAM/PrivateLink), or "
+            "'vertex_ai' (Google Cloud Vertex AI via ADC / Workload Identity)."
         ),
+    )
+    azure_api_version: str = Field(
+        default="2024-10-21",
+        description="API version query parameter for provider='azure_openai'.",
+    )
+    azure_deployment: str | None = Field(
+        default=None,
+        description="Optional Azure OpenAI deployment name (defaults to model name or AZURE_OPENAI_DEPLOYMENT).",
+    )
+    aws_region: str | None = Field(
+        default=None,
+        description="AWS region for provider='aws_bedrock' (defaults to AWS_REGION / AWS_DEFAULT_REGION).",
+    )
+    gcp_project: str | None = Field(
+        default=None,
+        description="GCP project ID for provider='vertex_ai' (defaults to GOOGLE_CLOUD_PROJECT).",
+    )
+    gcp_location: str = Field(
+        default="us-central1",
+        description="GCP region for provider='vertex_ai' (defaults to VERTEX_AI_LOCATION or 'us-central1').",
     )
     base_url: str | None = Field(
         default=None,
@@ -160,6 +186,14 @@ class SwarmConfig(BaseModel):
     fail_fast: bool = Field(
         default=False,
         description="Stop the entire migration if any unit fails parity.",
+    )
+    deterministic_precompile: bool = Field(
+        default=True,
+        description="Attempt $0-token deterministic SAS pre-compilation before invoking LLM agents.",
+    )
+    enable_rule_distillation: bool = Field(
+        default=True,
+        description="Distill verified repair helpers & invariants into shared/sas_compat.py for later waves.",
     )
 
 

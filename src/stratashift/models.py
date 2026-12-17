@@ -719,3 +719,36 @@ class PruneReport(BaseModel):
     prunable_percentage: float = 0.0
     estimated_total_savings_usd: float = 0.0
     verdicts: list[PruneUnitVerdict] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# v0.6.0 Deterministic SAS Pre-Compiler & Agent-to-Deterministic Rule Distillation
+# ---------------------------------------------------------------------------
+
+
+class PrecompileResult(BaseModel):
+    """Outcome of attempting zero-token deterministic compilation on a SAS unit."""
+
+    unit_id: str
+    source_path: str
+    compiled_deterministically: bool = False
+    patterns_compiled: list[str] = Field(default_factory=list)
+    unsupported_constructs: list[str] = Field(default_factory=list)
+    code: str = ""
+    extracted_formats: dict[str, dict[str, str]] = Field(default_factory=dict)
+    estimated_tokens_saved: int = 0
+    summary: str = ""
+
+
+class DistilledRule(BaseModel):
+    """Reusable enterprise SAS translation rule or helper distilled from a verified fix."""
+
+    rule_id: str
+    hazard_code: str = "ENTERPRISE_PATTERN"
+    title: str
+    semantic_invariant: str
+    helper_name: str = ""
+    helper_code: str = ""
+    source_unit_id: str = ""
+    reuse_count: int = 0
+    created_at: datetime = Field(default_factory=utc_now)

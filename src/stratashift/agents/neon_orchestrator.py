@@ -30,7 +30,9 @@ from stratashift.agents.gemini_runtime import (
     extract_json_payload,
 )
 from stratashift.agents.hydrogen_worker import EscalationPacket, HydrogenWorker, WorkerOutcome
+from stratashift.agents.rule_distiller import RuleDistiller
 from stratashift.agents.tools import WorkspaceToolbelt
+from stratashift.compat.precompiler import SASDeterministicPrecompiler
 from stratashift.config import MigrationConfig
 from stratashift.models import (
     ArchitectureContract,
@@ -533,6 +535,61 @@ class NeonOrchestrator:
                     self.state.update_unit_status(uid, UnitStatus.FAILED, last_error=err)
                     metrics.units_failed += 1
                     continue
+
+                # Attempt $0-token deterministic pre-compilation before invoking LLM agents
+                if self.config.swarm.deterministic_precompile:
+                    pre = SASDeterministicPrecompiler(
+                        catalog=self.config.databricks.catalog,
+                        default_schema=self.config.databricks.silver_schema,
+                    ).try_precompile(unit_obj)
+                    if pre.compiled_deterministically and pre.code:
+                        pre_worker = HydrogenWorker(
+                            config=self.config,
+                            backend=self.backend,
+                            state=self.state,
+                            toolbelt=self.toolbelt,
+                            verify_unit=self._verify_unit_adapter,
+                            target_instructions=target_instructions,
+                        )
+                        pre_art = GeneratedArtifact(
+                            unit_id=uid,
+                            target_path=pre_worker.target_file_relpath(uid),
+                            language="python",
+                            code=pre.code,
+                            translation_notes=[pre.summary],
+                            hazards_addressed=[h.code for h in unit_obj.hazards],
+                            produced_by_model="deterministic_precompiler",
+                            attempt_number=0,
+                        )
+                        pre_worker.write_artifact_files(pre_art)
+                        try:
+                            pre_certs = await self._verify_unit_adapter(unit_obj, pre_art)
+                        except Exception:  # noqa: BLE001
+                            pre_certs = []
+                        if pre_certs and all(c.passed for c in pre_certs):
+                            self.state.save_artifact(pre_art)
+                            for c in pre_certs:
+                                self.state.save_certificate(c)
+                            self.state.update_unit_status(uid, UnitStatus.PARITY_VERIFIED, attempts=0)
+                            _record_unit_certificates(uid, pre_certs)
+                            self.state.record_event(
+                                SwarmTaskEvent(
+                                    agent_role="deterministic_precompiler",
+                                    model="ast_precompiler",
+                                    unit_id=uid,
+                                    wave_index=wave_idx,
+                                    event_type="deterministic_precompile_verified",
+                                    message=pre.summary,
+                                )
+                            )
+                            metrics.units_verified += 1
+                            metrics.units_autonomous_first_pass += 1
+                            self._emit(
+                                f"  [PARITY PROVEN | $0 TOKENS] `{uid}` deterministically compiled "
+                                f"({', '.join(pre.patterns_compiled)})."
+                            )
+                            continue
+
                 pending_units.append(unit_obj)
 
             if not pending_units:
@@ -551,6 +608,16 @@ class NeonOrchestrator:
                     metrics.units_verified += 1
                     if outcome.repaired_autonomously:
                         metrics.units_repaired_by_hydrogen += 1
+                        if self.config.swarm.enable_rule_distillation and outcome.artifact is not None:
+                            distilled = RuleDistiller(self.state, self.config.output_dir).distill_from_verified_repair(
+                                unit=unit_map[outcome.unit_id],
+                                artifact=outcome.artifact,
+                                contract=contract,
+                            )
+                            if distilled:
+                                self._emit(
+                                    f"  [Rule Distiller] Promoted {len(distilled)} verified rule(s) from `{outcome.unit_id}`."
+                                )
                         self._emit(
                             f"  [PARITY PROVEN] `{outcome.unit_id}` repaired autonomously by Hydrogen "
                             f"in {outcome.attempts} attempts."
@@ -587,6 +654,16 @@ class NeonOrchestrator:
                     if final_status == UnitStatus.PARITY_VERIFIED:
                         metrics.units_verified += 1
                         metrics.units_resolved_by_neon += 1
+                        if self.config.swarm.enable_rule_distillation:
+                            distilled = RuleDistiller(self.state, self.config.output_dir).distill_from_verified_repair(
+                                unit=unit_map[outcome.unit_id],
+                                artifact=_art,
+                                contract=contract,
+                            )
+                            if distilled:
+                                self._emit(
+                                    f"  [Rule Distiller] Promoted {len(distilled)} Neon rule(s) into shared/sas_compat.py."
+                                )
                         self._emit(
                             f"  [PARITY PROVEN via Neon] `{outcome.unit_id}` resolved in "
                             f"{esc_count} escalation(s)."

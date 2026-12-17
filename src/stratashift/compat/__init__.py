@@ -1,5 +1,9 @@
 """Deterministic runtime compatibility primitives for legacy-to-lakehouse migrations."""
 
+from stratashift.compat.precompiler import (
+    SASDeterministicPrecompiler,
+    extract_proc_format_maps,
+)
 from stratashift.compat.pyspark_sas import (
     SAS_EPOCH,
     python_to_sas_date,
@@ -25,6 +29,8 @@ from stratashift.compat.pyspark_sas import (
 
 __all__ = [
     "SAS_EPOCH",
+    "SASDeterministicPrecompiler",
+    "extract_proc_format_maps",
     "python_to_sas_date",
     "sas_apply_format",
     "sas_compress",

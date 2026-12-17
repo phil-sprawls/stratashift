@@ -198,14 +198,24 @@ class GeminiInteractionsBackend:
 
     def __init__(self, config: ModelConfig) -> None:
         self.config = config
+        from google import genai  # Deferred import so dry-run works without SDK init
+
+        if config.gateway.provider == "vertex_ai":
+            project = config.gateway.gcp_project or os.environ.get("GOOGLE_CLOUD_PROJECT") or ""
+            location = os.environ.get("VERTEX_AI_LOCATION") or config.gateway.gcp_location
+            if not project:
+                raise RuntimeError(
+                    "provider='vertex_ai' requires models.gateway.gcp_project or GOOGLE_CLOUD_PROJECT."
+                )
+            self._client = genai.Client(vertexai=True, project=project, location=location)
+            return
+
         api_key = os.environ.get(config.api_key_env) or os.environ.get("GOOGLE_API_KEY")
         if not api_key:
             raise RuntimeError(
                 f"Missing Gemini API key. Set {config.api_key_env} (or GOOGLE_API_KEY), "
                 "or pass --dry-run to execute locally with the deterministic offline backend."
             )
-        from google import genai  # Deferred import so dry-run works without SDK init
-
         self._client = genai.Client(api_key=api_key)
 
     async def _create_interaction(self, **kwargs: Any) -> Any:
@@ -387,7 +397,13 @@ def create_backend(config: ModelConfig) -> AgentBackend:
         from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 
         return DryRunDeterministicBackend()
-    if config.gateway.provider in ("anthropic_gateway", "openai_gateway", "databricks_fmapi"):
+    if config.gateway.provider in (
+        "anthropic_gateway",
+        "openai_gateway",
+        "databricks_fmapi",
+        "azure_openai",
+        "aws_bedrock",
+    ):
         from stratashift.agents.gateway_runtime import EnterpriseGatewayBackend
 
         return EnterpriseGatewayBackend(config)

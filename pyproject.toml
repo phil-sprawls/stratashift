@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stratashift"
-version = "0.5.0"
+version = "0.6.0"
 description = "Open-source, model-agnostic SAS-to-Databricks migration, hazard triage, and auditable 3-tier data parity engine."
 readme = "README.md"
 license = { text = "Apache-2.0" }

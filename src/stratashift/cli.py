@@ -14,6 +14,7 @@ from stratashift import __version__
 from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
+from stratashift.compat.precompiler import SASDeterministicPrecompiler
 from stratashift.config import MigrationConfig, ParityConfig, load_local_env
 from stratashift.governance import (
     ForensicPruner,
@@ -1162,6 +1163,95 @@ def prune_cmd(
             title=f"StrataShift Kill-Before-Convert Forensic Pruner — {project_name}",
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# v0.6.0 Deterministic SAS Pre-Compiler & Distilled Rules CLI
+# ---------------------------------------------------------------------------
+
+
+@app.command("precompile")
+def precompile_cmd(
+    source_dir: Path = typer.Argument(..., exists=True, help="Directory of SAS scripts to pre-compile deterministically."),
+    out_dir: Path = typer.Option(Path("./precompiled_out"), "--out-dir", "-o"),
+    catalog: str = typer.Option("enterprise_migration", "--catalog"),
+    schema: str = typer.Option("silver_curated", "--schema"),
+) -> None:
+    """Deterministically compile mechanical SAS units (PROC FORMAT/SORT/SQL/DATA subset) for $0 LLM tokens."""
+    units = registry.get_source("sas").discover(source_dir)
+    compiler = SASDeterministicPrecompiler(catalog=catalog, default_schema=schema)
+    jobs_dir = out_dir / "jobs"
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+
+    table = Table(title="StrataShift $0-Token Deterministic SAS Pre-Compiler", header_style="bold cyan")
+    table.add_column("Unit")
+    table.add_column("Result")
+    table.add_column("Patterns / Hand-Off")
+    table.add_column("Est. Tokens Saved", justify="right")
+
+    compiled_cnt = 0
+    tokens_saved = 0
+    for u in units:
+        res = compiler.try_precompile(u)
+        if res.compiled_deterministically:
+            compiled_cnt += 1
+            tokens_saved += res.estimated_tokens_saved
+            (jobs_dir / f"{u.unit_id}.py").write_text(res.code, encoding="utf-8")
+            table.add_row(
+                u.unit_id,
+                "[bold green]COMPILED ($0)[/bold green]",
+                ", ".join(res.patterns_compiled),
+                f"{res.estimated_tokens_saved:,}",
+            )
+        else:
+            table.add_row(
+                u.unit_id,
+                "[yellow]LLM SWARM[/yellow]",
+                ", ".join(res.unsupported_constructs),
+                "0",
+            )
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Deterministic ($0) : [bold green]{compiled_cnt}/{len(units)}[/bold green] unit(s)  |  "
+            f"Est. Tokens Saved: [bold cyan]{tokens_saved:,}[/bold cyan]\n"
+            f"Output Dir         : {jobs_dir}",
+            title="Deterministic Pre-Compiler Summary",
+        )
+    )
+
+
+@app.command("rules")
+def rules_cmd(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Export distilled enterprise rules as JSON."),
+) -> None:
+    """List reusable deterministic rules distilled from verified Hydrogen/Neon repairs."""
+    store = StateStore(state_db)
+    rules = store.list_distilled_rules()
+    table = Table(title="Distilled Enterprise SAS Rules", header_style="bold cyan")
+    table.add_column("Rule ID")
+    table.add_column("Hazard")
+    table.add_column("Helper")
+    table.add_column("Reuses", justify="right")
+    table.add_column("Semantic Invariant")
+    for r in rules:
+        table.add_row(
+            r.rule_id,
+            r.hazard_code,
+            r.helper_name or "—",
+            str(r.reuse_count),
+            r.semantic_invariant,
+        )
+    console.print(table)
+    if json_out is not None:
+        import json
+
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(
+            json.dumps([r.model_dump(mode="json") for r in rules], indent=2),
+            encoding="utf-8",
+        )
 
 
 if __name__ == "__main__":

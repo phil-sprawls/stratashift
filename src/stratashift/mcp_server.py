@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from stratashift import __version__
+from stratashift.compat.precompiler import SASDeterministicPrecompiler
 from stratashift.governance import (
     ForensicPruner,
     ShadowDualRunTracker,
@@ -208,6 +209,22 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["source_dir", "run_log"],
         },
     },
+    {
+        "name": "stratashift_precompile",
+        "description": (
+            "Attempt $0-token deterministic compilation of mechanical SAS scripts (PROC FORMAT, PROC SORT NODUPKEY, "
+            "pure PROC SQL CTAS, simple DATA subset/filter) into runnable Databricks PySpark + DuckDB Python."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_dir": {"type": "string"},
+                "catalog": {"type": "string", "default": "enterprise_migration"},
+                "schema": {"type": "string", "default": "silver_curated"},
+            },
+            "required": ["source_dir"],
+        },
+    },
 ]
 
 
@@ -374,6 +391,21 @@ class StrataShiftMCPServer:
             )
             rep = pruner.evaluate(plan, tel)
             return rep.model_dump(mode="json")
+
+        if name == "stratashift_precompile":
+            units = registry.get_source("sas").discover(Path(arguments["source_dir"]))
+            compiler = SASDeterministicPrecompiler(
+                catalog=arguments.get("catalog", "enterprise_migration"),
+                default_schema=arguments.get("schema", "silver_curated"),
+            )
+            results = [compiler.try_precompile(u).model_dump(mode="json") for u in units]
+            compiled_cnt = sum(1 for r in results if r["compiled_deterministically"])
+            return {
+                "total_units": len(results),
+                "compiled_deterministically": compiled_cnt,
+                "estimated_tokens_saved": sum(r["estimated_tokens_saved"] for r in results),
+                "results": results,
+            }
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

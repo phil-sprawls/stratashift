@@ -376,6 +376,7 @@ def run_databricks(spark, catalog="c"): pass
     )
     cfg.swarm.max_hydrogen_repair_attempts = 1
     cfg.swarm.max_neon_escalations = 2
+    cfg.swarm.deterministic_precompile = False
 
     src_plugin = registry.get_source("sas")
     tgt_plugin = registry.get_target("databricks")

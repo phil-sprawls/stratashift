@@ -62,19 +62,33 @@ class EnterpriseGatewayBackend:
             dbx_host = (os.environ.get("DATABRICKS_HOST") or "").rstrip("/")
             if dbx_host:
                 resolved_base = f"{dbx_host}/serving-endpoints"
+        elif not resolved_base and self.gw.provider == "azure_openai":
+            az_ep = (os.environ.get("AZURE_OPENAI_ENDPOINT") or "").rstrip("/")
+            if az_ep:
+                resolved_base = az_ep
+        elif self.gw.provider == "aws_bedrock":
+            region = (
+                self.gw.aws_region
+                or os.environ.get("AWS_REGION")
+                or os.environ.get("AWS_DEFAULT_REGION")
+                or "us-east-1"
+            )
+            resolved_base = resolved_base or f"https://bedrock-runtime.{region}.amazonaws.com"
         if not resolved_base:
             raise ValueError(
                 "EnterpriseGatewayBackend requires `models.gateway.base_url` to be configured "
-                "(or DATABRICKS_HOST when provider='databricks_fmapi')."
+                "(or DATABRICKS_HOST / AZURE_OPENAI_ENDPOINT for cloud presets)."
             )
         self._base_url = resolved_base.rstrip("/")
         self._session = session or requests.Session()
         self._rate_limiter = _AsyncRateLimiter(self.gw.requests_per_minute)
+        self._bedrock_client: Any | None = None
 
     def _build_headers(self) -> dict[str, str]:
         token = (
             os.environ.get(self.gw.token_env)
             or (os.environ.get("DATABRICKS_TOKEN") if self.gw.provider == "databricks_fmapi" else None)
+            or (os.environ.get("AZURE_OPENAI_API_KEY") if self.gw.provider == "azure_openai" else None)
             or os.environ.get("ANTHROPIC_API_KEY")
             or os.environ.get("OPENAI_API_KEY")
             or ""
@@ -84,7 +98,9 @@ class EnterpriseGatewayBackend:
             **self.gw.extra_headers,
         }
         if token:
-            if self.gw.auth_scheme:
+            if self.gw.provider == "azure_openai" and self.gw.auth_header_name == "Authorization":
+                headers["api-key"] = token
+            elif self.gw.auth_scheme:
                 headers[self.gw.auth_header_name] = f"{self.gw.auth_scheme} {token}"
             else:
                 headers[self.gw.auth_header_name] = token
@@ -288,7 +304,18 @@ class EnterpriseGatewayBackend:
             if openai_tools:
                 payload["tools"] = openai_tools
 
-            data = await self._post_json("/chat/completions", payload)
+            endpoint = "/chat/completions"
+            if self.gw.provider == "azure_openai":
+                deployment = (
+                    self.gw.azure_deployment
+                    or os.environ.get("AZURE_OPENAI_DEPLOYMENT")
+                    or model
+                )
+                endpoint = (
+                    f"/openai/deployments/{deployment}/chat/completions"
+                    f"?api-version={self.gw.azure_api_version}"
+                )
+            data = await self._post_json(endpoint, payload)
             last_id = str(data.get("id", ""))
             usage = data.get("usage") or {}
             total_in += int(usage.get("prompt_tokens", 0))
@@ -334,6 +361,122 @@ class EnterpriseGatewayBackend:
             tool_trace=tool_trace,
         )
 
+    async def _run_aws_bedrock(
+        self,
+        *,
+        model: str,
+        thinking_level: str,
+        system_instruction: str,
+        prompt: str,
+        tools: list[ToolDefinition],
+        max_turns: int,
+    ) -> AgentResponse:
+        """Invoke AWS Bedrock Converse API via boto3 (IAM / SSO / VPC PrivateLink)."""
+        del thinking_level
+        started = time.perf_counter()
+        if self._bedrock_client is None:
+            try:
+                import boto3  # type: ignore[import-not-found,import-untyped]
+            except ImportError as exc:
+                raise ImportError(
+                    "provider='aws_bedrock' requires boto3 (`pip install boto3`)."
+                ) from exc
+            region = (
+                self.gw.aws_region
+                or os.environ.get("AWS_REGION")
+                or os.environ.get("AWS_DEFAULT_REGION")
+                or "us-east-1"
+            )
+            verify_arg: bool | str = (
+                self.gw.ca_bundle_path
+                or os.environ.get("REQUESTS_CA_BUNDLE")
+                or os.environ.get("SSL_CERT_FILE")
+                or True
+            )
+            client_kwargs: dict[str, Any] = {"region_name": region, "verify": verify_arg}
+            if self.gw.base_url:
+                client_kwargs["endpoint_url"] = self.gw.base_url.rstrip("/")
+            self._bedrock_client = boto3.client("bedrock-runtime", **client_kwargs)
+
+        tool_map = {t.name: t.handler for t in tools}
+        tool_config = (
+            {
+                "tools": [
+                    {
+                        "toolSpec": {
+                            "name": t.name,
+                            "description": t.description,
+                            "inputSchema": {"json": t.parameters},
+                        }
+                    }
+                    for t in tools
+                ]
+            }
+            if tools
+            else None
+        )
+        messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": prompt}]}]
+        total_in = 0
+        total_out = 0
+        tool_calls_executed = 0
+        tool_trace: list[dict[str, Any]] = []
+        final_text = ""
+
+        for _turn in range(max_turns):
+            await self._rate_limiter.acquire()
+            req: dict[str, Any] = {
+                "modelId": model,
+                "system": [{"text": system_instruction}],
+                "messages": messages,
+                "inferenceConfig": {"maxTokens": min(self.config.max_output_tokens, 8192)},
+            }
+            if tool_config:
+                req["toolConfig"] = tool_config
+
+            data = await asyncio.to_thread(self._bedrock_client.converse, **req)
+            usage = data.get("usage") or {}
+            total_in += int(usage.get("inputTokens", 0))
+            total_out += int(usage.get("outputTokens", 0))
+
+            assistant_msg = (data.get("output") or {}).get("message") or {}
+            content_blocks = assistant_msg.get("content") or []
+            text_parts = [str(b["text"]) for b in content_blocks if isinstance(b, dict) and "text" in b]
+            if text_parts:
+                final_text = "\n".join(text_parts)
+
+            tool_uses = [b["toolUse"] for b in content_blocks if isinstance(b, dict) and "toolUse" in b]
+            if not tool_uses:
+                break
+
+            messages.append({"role": "assistant", "content": content_blocks})
+            result_blocks: list[dict[str, Any]] = []
+            for tu in tool_uses:
+                fn_name = str(tu.get("name", ""))
+                fn_args = dict(tu.get("input") or {})
+                result_obj = await self._execute_tool(tool_map, fn_name, fn_args)
+                tool_calls_executed += 1
+                tool_trace.append({"tool": fn_name, "arguments": fn_args})
+                result_blocks.append(
+                    {
+                        "toolResult": {
+                            "toolUseId": str(tu.get("toolUseId", "")),
+                            "content": [{"json": result_obj if isinstance(result_obj, dict) else {"result": result_obj}}],
+                        }
+                    }
+                )
+            messages.append({"role": "user", "content": result_blocks})
+
+        return AgentResponse(
+            text=final_text,
+            model=model,
+            interaction_id=f"bedrock-{model}",
+            tool_calls_executed=tool_calls_executed,
+            input_tokens=total_in,
+            output_tokens=total_out,
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            tool_trace=tool_trace,
+        )
+
     async def run_agent(
         self,
         *,
@@ -349,6 +492,15 @@ class EnterpriseGatewayBackend:
         tool_list = tools or []
         if self.gw.provider == "anthropic_gateway":
             return await self._run_anthropic_gateway(
+                model=model,
+                thinking_level=thinking_level,
+                system_instruction=system_instruction,
+                prompt=prompt,
+                tools=tool_list,
+                max_turns=max_turns,
+            )
+        if self.gw.provider == "aws_bedrock":
+            return await self._run_aws_bedrock(
                 model=model,
                 thinking_level=thinking_level,
                 system_instruction=system_instruction,

@@ -426,6 +426,10 @@ class EnvironmentProber:
         # ------------------------------------------------------------------
         gw_url = (os.environ.get("ENTERPRISE_AI_GATEWAY_URL") or "").strip()
         gw_token = (os.environ.get("ENTERPRISE_AI_GATEWAY_TOKEN") or "").strip()
+        az_ep = (os.environ.get("AZURE_OPENAI_ENDPOINT") or "").strip()
+        az_key = (os.environ.get("AZURE_OPENAI_API_KEY") or "").strip()
+        aws_region = (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "").strip()
+        gcp_proj = (os.environ.get("GOOGLE_CLOUD_PROJECT") or "").strip()
         gemini_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
 
         if gw_url and gw_token:
@@ -440,11 +444,26 @@ class EnvironmentProber:
             )
             llm_status = ProbeStatus.READY
             llm_rem = ""
+        elif az_ep and az_key:
+            recommended_llm = "azure_openai"
+            llm_summary = f"Enterprise Azure OpenAI Service detected ({az_ep})"
+            llm_status = ProbeStatus.READY
+            llm_rem = ""
+        elif aws_region and _has_module("boto3"):
+            recommended_llm = "aws_bedrock"
+            llm_summary = f"AWS Bedrock Converse API available via boto3 (region={aws_region})"
+            llm_status = ProbeStatus.READY
+            llm_rem = ""
+        elif gcp_proj and has_genai:
+            recommended_llm = "vertex_ai"
+            llm_summary = f"Google Cloud Vertex AI available via ADC (project={gcp_proj})"
+            llm_status = ProbeStatus.READY
+            llm_rem = ""
         elif gemini_key and not self.offline:
             recommended_llm = "gemini_interactions"
             llm_summary = "Direct Gemini API key detected (GEMINI_API_KEY)"
             llm_status = ProbeStatus.READY
-            llm_rem = "For restricted corporate VPCs, consider switching to Databricks FMAPI, Enterprise Gateway, or BYO MCP."
+            llm_rem = "For restricted corporate VPCs, consider switching to Databricks FMAPI, Azure OpenAI, AWS Bedrock, Vertex AI, or BYO MCP."
         else:
             recommended_llm = "mcp_byo_agent"
             llm_summary = (
@@ -454,7 +473,7 @@ class EnvironmentProber:
             llm_status = ProbeStatus.DEGRADED
             llm_rem = (
                 "Connect Claude Code / Cursor / Antigravity to `stratashift mcp-serve`, OR configure "
-                "ENTERPRISE_AI_GATEWAY_URL / Databricks FMAPI / GEMINI_API_KEY."
+                "ENTERPRISE_AI_GATEWAY_URL / Databricks FMAPI / Azure OpenAI / AWS Bedrock / Vertex AI."
             )
 
         checks.append(
@@ -549,6 +568,38 @@ def build_adapted_config(
             primary_model=primary_ep,
             worker_model=primary_ep,
             gateway=gw,
+        )
+    elif profile.recommended_llm_mode == "azure_openai":
+        dep = os.environ.get("AZURE_OPENAI_DEPLOYMENT") or "gpt-4.1"
+        models = ModelConfig(
+            primary_model=dep,
+            worker_model=dep,
+            gateway=GatewayConfig(
+                provider="azure_openai",
+                base_url=os.environ.get("AZURE_OPENAI_ENDPOINT"),
+                token_env="AZURE_OPENAI_API_KEY",
+                azure_deployment=dep,
+                ca_bundle_path=profile.detected_ca_bundle,
+            ),
+        )
+    elif profile.recommended_llm_mode == "aws_bedrock":
+        models = ModelConfig(
+            primary_model="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            worker_model="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            gateway=GatewayConfig(
+                provider="aws_bedrock",
+                aws_region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1",
+                ca_bundle_path=profile.detected_ca_bundle,
+            ),
+        )
+    elif profile.recommended_llm_mode == "vertex_ai":
+        models = ModelConfig(
+            gateway=GatewayConfig(
+                provider="vertex_ai",
+                gcp_project=os.environ.get("GOOGLE_CLOUD_PROJECT"),
+                gcp_location=os.environ.get("VERTEX_AI_LOCATION") or "us-central1",
+                ca_bundle_path=profile.detected_ca_bundle,
+            ),
         )
     elif profile.recommended_llm_mode == "gemini_interactions":
         models = ModelConfig(

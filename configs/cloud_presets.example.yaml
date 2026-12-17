@@ -1,0 +1,43 @@
+# StrataShift v0.6.0 Native Enterprise Cloud LLM Presets
+# Copy the `models:` block matching your approved corporate cloud VPC into `migration.yaml`.
+
+# 1. In-VPC Databricks Foundation Model API (zero external AI vendor review)
+databricks_fmapi_preset:
+  models:
+    primary_model: databricks-claude-sonnet-4
+    worker_model: databricks-claude-sonnet-4
+    gateway:
+      provider: databricks_fmapi
+      # base_url auto-resolves to "$DATABRICKS_HOST/serving-endpoints"
+      token_env: DATABRICKS_TOKEN
+
+# 2. Azure OpenAI Service (Private Endpoint / VNet)
+azure_openai_preset:
+  models:
+    primary_model: gpt-4.1
+    worker_model: gpt-4.1-mini
+    gateway:
+      provider: azure_openai
+      # base_url auto-resolves from AZURE_OPENAI_ENDPOINT
+      token_env: AZURE_OPENAI_API_KEY
+      azure_deployment: gpt-4.1
+      azure_api_version: "2024-10-21"
+
+# 3. AWS Bedrock Converse API (IAM Role / SSO / VPC PrivateLink — zero static keys)
+aws_bedrock_preset:
+  models:
+    primary_model: us.anthropic.claude-sonnet-4-20250514-v1:0
+    worker_model: us.anthropic.claude-haiku-4-5-20251001-v1:0
+    gateway:
+      provider: aws_bedrock
+      aws_region: us-east-1
+
+# 4. Google Cloud Vertex AI (ADC / Workload Identity — zero static keys)
+vertex_ai_preset:
+  models:
+    primary_model: gemini-4-neon
+    worker_model: gemini-4-hydrogen
+    gateway:
+      provider: vertex_ai
+      gcp_project: my-enterprise-gcp-project
+      gcp_location: us-central1
