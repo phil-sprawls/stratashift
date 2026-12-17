@@ -23,6 +23,7 @@ from stratashift.parity.spark_parity import generate_spark_parity_sql
 from stratashift.plugins import DAGWavePlanner, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
 from stratashift.plugins.sas_log_analyzer import analyze_sas_log, extract_mprint_code
+from stratashift.probe import EnvironmentProber, build_adapted_config
 from stratashift.state import StateStore
 
 MCP_TOOLS: list[dict[str, Any]] = [
@@ -152,6 +153,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["state_db"],
         },
     },
+    {
+        "name": "stratashift_probe_environment",
+        "description": (
+            "Read-only enterprise environment probe: inspects local toolchain, corporate proxy/TLS CA bundle, "
+            "Databricks auth/SQL Warehouses/Unity Catalog/FMAPI, and returns an auto-adapted migration config."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "offline": {"type": "boolean", "default": False},
+                "profile": {"type": "string", "description": "Optional ~/.databrickscfg profile name."},
+                "out_config": {"type": "string", "description": "Optional path to write adapted migration YAML."},
+            },
+        },
+    },
 ]
 
 
@@ -277,6 +293,21 @@ class StrataShiftMCPServer:
             return {
                 "count": len(verdicts),
                 "verdicts": [v.model_dump(mode="json") for v in verdicts],
+            }
+
+        if name == "stratashift_probe_environment":
+            prober = EnvironmentProber(
+                offline=bool(arguments.get("offline", False)),
+                databricks_profile=arguments.get("profile"),
+            )
+            env_profile = prober.probe()
+            adapted = build_adapted_config(env_profile)
+            out_cfg = arguments.get("out_config")
+            if out_cfg:
+                adapted.to_yaml(Path(out_cfg))
+            return {
+                "profile": env_profile.model_dump(mode="json"),
+                "adapted_config": adapted.model_dump(mode="json"),
             }
 
         raise ValueError(f"Unknown MCP tool: {name}")

@@ -34,12 +34,18 @@ def load_local_env(start_dir: Path | None = None) -> Path | None:
 class GatewayConfig(BaseModel):
     """Enterprise AI Gateway connectivity, TLS, auth, and rate-limit settings."""
 
-    provider: Literal["gemini_interactions", "anthropic_gateway", "openai_gateway"] = Field(
+    provider: Literal[
+        "gemini_interactions",
+        "anthropic_gateway",
+        "openai_gateway",
+        "databricks_fmapi",
+    ] = Field(
         default="gemini_interactions",
         description=(
             "LLM transport backend: 'gemini_interactions' (Google GenAI SDK), "
-            "'anthropic_gateway' (Anthropic Messages API via Enterprise AI Gateway, e.g. Claude Opus 5.5), "
-            "or 'openai_gateway' (OpenAI Chat Completions-compatible Enterprise AI Gateway)."
+            "'anthropic_gateway' (Anthropic Messages API via Enterprise AI Gateway), "
+            "'openai_gateway' (OpenAI Chat Completions-compatible Enterprise AI Gateway), "
+            "or 'databricks_fmapi' (in-VPC Databricks Foundation Model API serving endpoints)."
         ),
     )
     base_url: str | None = Field(

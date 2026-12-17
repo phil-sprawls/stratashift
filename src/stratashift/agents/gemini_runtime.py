@@ -387,7 +387,7 @@ def create_backend(config: ModelConfig) -> AgentBackend:
         from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 
         return DryRunDeterministicBackend()
-    if config.gateway.provider in ("anthropic_gateway", "openai_gateway"):
+    if config.gateway.provider in ("anthropic_gateway", "openai_gateway", "databricks_fmapi"):
         from stratashift.agents.gateway_runtime import EnterpriseGatewayBackend
 
         return EnterpriseGatewayBackend(config)

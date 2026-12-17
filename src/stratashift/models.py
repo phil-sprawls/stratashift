@@ -575,3 +575,54 @@ class CutoverReadinessVerdict(BaseModel):
     current_table_state: TableCutoverState = TableCutoverState.SAS_HYDRATED
     circuit_breaker_events: int = 0
     summary: str = ""
+
+
+# ---------------------------------------------------------------------------
+# v0.4.1 Enterprise Environment Probe & Auto-Adapter Models
+# ---------------------------------------------------------------------------
+
+
+class ProbeStatus(str, Enum):
+    """Readiness status of an individual environment probe check."""
+
+    READY = "ready"
+    DEGRADED = "degraded"
+    BLOCKED = "blocked"
+    SKIPPED = "skipped"
+
+
+class ProbeCheckResult(BaseModel):
+    """Single read-only environment probe check with actionable remediation."""
+
+    check_id: str
+    category: str = Field(
+        description="'local_toolchain', 'network_tls', 'databricks_rbac', or 'llm_transport'"
+    )
+    status: ProbeStatus
+    summary: str
+    remediation: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class EnvironmentProfile(BaseModel):
+    """Probed enterprise environment capabilities and recommended StrataShift settings."""
+
+    probed_at: datetime = Field(default_factory=utc_now)
+    os_platform: str
+    python_version: str
+    overall_readiness: str = Field(
+        description="'READY', 'PARTIAL', or 'OFFLINE_ONLY'"
+    )
+    recommended_parity_engine: str = "duckdb"
+    recommended_execution_mode: str = "local_python"
+    recommended_compute_mode: str = "serverless"
+    recommended_llm_mode: str = "zero_llm_deterministic"
+
+    detected_ca_bundle: str | None = None
+    detected_proxy: str | None = None
+    databricks_auth_mode: str | None = None
+    databricks_host: str | None = None
+    databricks_warehouse_id: str | None = None
+    databricks_catalogs: list[str] = Field(default_factory=list)
+    databricks_fmapi_endpoints: list[str] = Field(default_factory=list)
+    checks: list[ProbeCheckResult] = Field(default_factory=list)

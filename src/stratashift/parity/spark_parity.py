@@ -13,12 +13,14 @@ all 3 StrataShift Parity Tiers directly inside your Databricks Lakehouse:
 
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
 import os
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -206,12 +208,88 @@ FROM {target_table};
     )
 
 
+def resolve_databricks_connection(
+    *,
+    host: str | None = None,
+    token: str | None = None,
+    profile: str | None = None,
+    config_file: Path | None = None,
+    session: requests.Session | None = None,
+) -> tuple[str, str, str]:
+    """Resolve `(host, bearer_token, auth_mode)` across PAT, OAuth M2M, `~/.databrickscfg`, or SDK.
+
+    Strictly uses documented, sanctioned Databricks authentication flows without bypassing controls.
+    Returns `("", "", "none")` when no credentials are configured.
+    """
+    env_host = (host or os.environ.get("DATABRICKS_HOST") or "").strip().rstrip("/")
+    env_token = (token or os.environ.get("DATABRICKS_TOKEN") or "").strip()
+    if env_host and env_token:
+        return env_host, env_token, "pat"
+
+    # 2. OAuth M2M Service Principal (DATABRICKS_CLIENT_ID + DATABRICKS_CLIENT_SECRET)
+    client_id = (os.environ.get("DATABRICKS_CLIENT_ID") or "").strip()
+    client_secret = (os.environ.get("DATABRICKS_CLIENT_SECRET") or "").strip()
+    if env_host and client_id and client_secret:
+        sess = session or requests.Session()
+        verify: bool | str = (
+            os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE") or True
+        )
+        resp = sess.post(
+            f"{env_host}/oidc/v1/token",
+            auth=(client_id, client_secret),
+            data={"grant_type": "client_credentials", "scope": "all-apis"},
+            timeout=20,
+            verify=verify,
+        )
+        resp.raise_for_status()
+        access_tok = str(resp.json().get("access_token", "")).strip()
+        if access_tok:
+            return env_host, access_tok, "oauth_m2m"
+
+    # 3. Databricks CLI profile (`~/.databrickscfg`)
+    cfg_path = config_file or Path(os.environ.get("DATABRICKS_CONFIG_FILE") or (Path.home() / ".databrickscfg"))
+    if cfg_path.is_file():
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(cfg_path, encoding="utf-8")
+            section_name = profile or os.environ.get("DATABRICKS_CONFIG_PROFILE") or "DEFAULT"
+            if section_name == "DEFAULT":
+                sec_map = dict(parser.defaults())
+            elif parser.has_section(section_name):
+                sec_map = dict(parser[section_name])
+            else:
+                sec_map = {}
+            prof_host = (env_host or sec_map.get("host", "")).strip().rstrip("/")
+            prof_tok = sec_map.get("token", "").strip()
+            if prof_host and prof_tok:
+                return prof_host, prof_tok, f"cli_profile:{section_name}"
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 4. Optional databricks-sdk unified auth fallback (Azure CLI, AWS SSO, U2M OAuth)
+    try:
+        from databricks.sdk import WorkspaceClient  # type: ignore[import-not-found,import-untyped]
+
+        wc = WorkspaceClient(host=env_host or None, profile=profile or None)
+        sdk_host = str(wc.config.host or "").strip().rstrip("/")
+        auth_headers = wc.config.authenticate()
+        raw_auth = str(auth_headers.get("Authorization", ""))
+        sdk_tok = raw_auth.removeprefix("Bearer ").strip() if raw_auth else ""
+        if sdk_host and sdk_tok:
+            return sdk_host, sdk_tok, f"sdk:{wc.config.auth_type or 'unified'}"
+    except Exception:  # noqa: BLE001
+        pass
+
+    return env_host, "", "none"
+
+
 class DatabricksStatementExecutor:
     """Lightweight REST client for the Databricks SQL Statement Execution API (v2).
 
     Works identically on Databricks Free Edition (2X-Small Serverless SQL Warehouse)
-    and Enterprise Databricks workspaces using `DATABRICKS_HOST`, `DATABRICKS_TOKEN`,
-    and `DATABRICKS_WAREHOUSE_ID`.
+    and Enterprise Databricks workspaces using PAT (`DATABRICKS_TOKEN`), OAuth M2M
+    Service Principals (`DATABRICKS_CLIENT_ID`/`SECRET`), `~/.databrickscfg` profiles,
+    or unified Databricks SDK auth — honoring corporate TLS CA bundles automatically.
     """
 
     def __init__(
@@ -220,21 +298,39 @@ class DatabricksStatementExecutor:
         host: str | None = None,
         token: str | None = None,
         warehouse_id: str | None = None,
+        profile: str | None = None,
+        ca_bundle_path: str | None = None,
         timeout_seconds: float = 120.0,
         poll_interval_seconds: float = 1.0,
         session: requests.Session | None = None,
     ) -> None:
-        self.host = (host or os.environ.get("DATABRICKS_HOST") or "").rstrip("/")
-        self.token = token or os.environ.get("DATABRICKS_TOKEN") or ""
+        self._session = session or requests.Session()
+        resolved_host, resolved_token, auth_mode = resolve_databricks_connection(
+            host=host,
+            token=token,
+            profile=profile,
+            session=self._session,
+        )
+        self.host = resolved_host
+        self.token = resolved_token
+        self.auth_mode = auth_mode
         self.warehouse_id = warehouse_id or os.environ.get("DATABRICKS_WAREHOUSE_ID") or ""
+        self._verify: bool | str = (
+            ca_bundle_path
+            or os.environ.get("REQUESTS_CA_BUNDLE")
+            or os.environ.get("SSL_CERT_FILE")
+            or True
+        )
+        if hasattr(self._session, "verify"):
+            self._session.verify = self._verify
         if not self.host or not self.token:
             raise ValueError(
                 "Databricks Statement Execution requires host and token "
-                "(set DATABRICKS_HOST and DATABRICKS_TOKEN)."
+                "(set DATABRICKS_HOST and DATABRICKS_TOKEN, OAuth M2M client credentials, "
+                "or a ~/.databrickscfg profile)."
             )
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
-        self._session = session or requests.Session()
         if not self.warehouse_id:
             self.warehouse_id = self.discover_default_warehouse_id()
 

@@ -57,17 +57,24 @@ class EnterpriseGatewayBackend:
     ) -> None:
         self.config = config
         self.gw = config.gateway
-        if not self.gw.base_url:
+        resolved_base = self.gw.base_url
+        if not resolved_base and self.gw.provider == "databricks_fmapi":
+            dbx_host = (os.environ.get("DATABRICKS_HOST") or "").rstrip("/")
+            if dbx_host:
+                resolved_base = f"{dbx_host}/serving-endpoints"
+        if not resolved_base:
             raise ValueError(
-                "EnterpriseGatewayBackend requires `models.gateway.base_url` to be configured."
+                "EnterpriseGatewayBackend requires `models.gateway.base_url` to be configured "
+                "(or DATABRICKS_HOST when provider='databricks_fmapi')."
             )
-        self._base_url = self.gw.base_url.rstrip("/")
+        self._base_url = resolved_base.rstrip("/")
         self._session = session or requests.Session()
         self._rate_limiter = _AsyncRateLimiter(self.gw.requests_per_minute)
 
     def _build_headers(self) -> dict[str, str]:
         token = (
             os.environ.get(self.gw.token_env)
+            or (os.environ.get("DATABRICKS_TOKEN") if self.gw.provider == "databricks_fmapi" else None)
             or os.environ.get("ANTHROPIC_API_KEY")
             or os.environ.get("OPENAI_API_KEY")
             or ""
@@ -87,7 +94,12 @@ class EnterpriseGatewayBackend:
 
     def _post_json_sync(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self._base_url}{endpoint}"
-        verify: bool | str = self.gw.ca_bundle_path or True
+        verify: bool | str = (
+            self.gw.ca_bundle_path
+            or os.environ.get("REQUESTS_CA_BUNDLE")
+            or os.environ.get("SSL_CERT_FILE")
+            or True
+        )
         cert = self.gw.client_cert_path
         headers = self._build_headers()
 

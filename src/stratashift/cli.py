@@ -41,6 +41,7 @@ from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.plugins import DAGWavePlanner, registry
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
+from stratashift.probe import EnvironmentProber, build_adapted_config, generate_probe_html
 from stratashift.reporting import ReportGenerator, generate_discovery_html
 from stratashift.state import StateStore
 
@@ -962,6 +963,74 @@ def shadow_promote(
     )
     if uc_res:
         console.print(f"Synced {uc_res['views_synced']} UC routing view(s) on `{uc_res['warehouse_id']}`.")
+
+
+# ---------------------------------------------------------------------------
+# v0.4.1 Read-Only Enterprise Environment Probe & Auto-Adapter
+# ---------------------------------------------------------------------------
+
+
+@app.command("probe")
+def probe_cmd(
+    offline: bool = typer.Option(False, "--offline", help="Skip remote Databricks/network probes (local toolchain & TLS checks only)."),
+    profile: str | None = typer.Option(None, "--profile", help="Optional ~/.databrickscfg profile name."),
+    catalog: str | None = typer.Option(None, "--catalog", help="Override target Unity Catalog name in adapted YAML."),
+    project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
+    out_config: Path | None = typer.Option(None, "--out-config", help="Write ready-to-run adapted migration YAML."),
+    html_out: Path | None = typer.Option(None, "--html-out", help="Write standalone HTML Environment Readiness Report."),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Write raw EnvironmentProfile JSON."),
+) -> None:
+    """Probe local & enterprise Databricks/AI capabilities and synthesize an adapted migration.yaml."""
+    prober = EnvironmentProber(offline=offline, databricks_profile=profile)
+    env_profile = prober.probe()
+
+    table = Table(title="StrataShift Enterprise Environment Probe", header_style="bold cyan")
+    table.add_column("Check")
+    table.add_column("Status")
+    table.add_column("Finding")
+    table.add_column("Remediation")
+
+    colors = {
+        "ready": "green",
+        "degraded": "yellow",
+        "blocked": "red",
+        "skipped": "dim",
+    }
+    for chk in env_profile.checks:
+        col = colors.get(chk.status.value, "white")
+        table.add_row(
+            chk.check_id,
+            f"[{col}]{chk.status.value.upper()}[/{col}]",
+            chk.summary,
+            chk.remediation or "—",
+        )
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Overall Readiness : [bold]{env_profile.overall_readiness}[/bold]\n"
+            f"Parity Engine     : [cyan]{env_profile.recommended_parity_engine}[/cyan]  |  "
+            f"Execution/Compute : [cyan]{env_profile.recommended_execution_mode} / {env_profile.recommended_compute_mode}[/cyan]\n"
+            f"LLM Transport     : [bold green]{env_profile.recommended_llm_mode}[/bold green]  |  "
+            f"Databricks Auth   : {env_profile.databricks_auth_mode or 'none'}",
+            title="Auto-Adapted Enterprise Profile",
+        )
+    )
+
+    if out_config is not None:
+        adapted = build_adapted_config(
+            env_profile,
+            project_name=project_name,
+            catalog_override=catalog,
+        )
+        adapted.to_yaml(out_config)
+        console.print(f"[green]Wrote adapted config ->[/green] {out_config}")
+    if html_out is not None:
+        generate_probe_html(env_profile, html_out, adapted_config_path=out_config)
+        console.print(f"[green]Wrote HTML readiness report ->[/green] {html_out}")
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(env_profile.model_dump_json(indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote JSON probe profile ->[/green] {json_out}")
 
 
 if __name__ == "__main__":
