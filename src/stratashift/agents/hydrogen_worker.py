@@ -21,6 +21,7 @@ from stratashift.agents.gemini_runtime import (
     AgentBackend,
     AgentResponse,
     extract_code_block,
+    extract_code_from_payload,
     extract_json_payload,
 )
 from stratashift.agents.tools import WorkspaceToolbelt
@@ -144,23 +145,20 @@ class HydrogenWorker:
         hazards: list[str] = []
         try:
             data = extract_json_payload(response.text)
-            raw_code = (
-                data.get("code")
-                or data.get("python_code")
-                or data.get("module_code")
-                or data.get("content")
-                or ""
-            )
-            code = str(raw_code).strip()
-            test_code = str(data.get("test_code", "")).strip()
-            notes = [str(n) for n in data.get("translation_notes", [])]
+            code, test_code = extract_code_from_payload(data, fallback_text=response.text)
+            raw_notes = data.get("translation_notes") or data.get("notes") or []
+            notes = [raw_notes] if isinstance(raw_notes, str) else [str(n) for n in raw_notes]
             hazards = [str(h) for h in data.get("hazards_addressed", [])]
         except ValueError:
             pass
 
         if not code:
             extracted = extract_code_block(response.text, language="python").strip()
-            if extracted and not (extracted.startswith("{") and extracted.endswith("}")):
+            if (
+                extracted
+                and not extracted.startswith("```")
+                and not (extracted.startswith("{") and extracted.endswith("}"))
+            ):
                 code = extracted
                 if not notes:
                     notes = ["Parsed raw Python code block fallback from worker output."]

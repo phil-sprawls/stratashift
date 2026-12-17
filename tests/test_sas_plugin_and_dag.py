@@ -75,3 +75,37 @@ def test_dag_planner_builds_parallel_topological_waves() -> None:
         ["04_executive_summary"],
     ]
     assert plan.total_hazards >= 10
+
+
+def test_sas_plugin_filters_post_write_audits_and_system_views() -> None:
+    plugin = SASSourcePlugin()
+    code = """
+    proc sort data=sdtm.dm out=work.dm_sorted; by USUBJID; run;
+    proc sort data=sdtm.ex out=work.ex_sorted; by USUBJID; run;
+    data work.adsl_draft;
+        merge work.dm_sorted work.ex_sorted;
+        by USUBJID;
+    run;
+    proc sort data=work.adsl_draft out=adam.adsl; by USUBJID; run;
+    /* Post-write visual audit & system catalog inspection must NOT appear as upstream inputs */
+    proc print data=adam.adsl(obs=10); run;
+    proc sql;
+        select name from dictionary.columns where libname='ADAM';
+    quit;
+    """
+    unit = plugin.analyze_source_text(
+        raw_text=code,
+        rel_path="programs/adam_adsl.sas",
+        absolute_path="/tmp/adam_adsl.sas",
+    )
+    assert unit.outputs_written == ["adam.adsl"]
+    assert unit.inputs_read == ["sdtm.dm", "sdtm.ex"]
+
+    # Genuine in-place mutation (`data lib.master; set lib.master; run;`) MUST still be kept
+    inplace = plugin.analyze_source_text(
+        raw_text="data lib.master; set lib.master; x = x + 1; run;",
+        rel_path="programs/update_master.sas",
+        absolute_path="/tmp/update_master.sas",
+    )
+    assert "lib.master" in inplace.outputs_written
+    assert "lib.master" in inplace.inputs_read

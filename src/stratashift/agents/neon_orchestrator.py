@@ -26,6 +26,7 @@ from stratashift.agents.gemini_runtime import (
     AgentBackend,
     estimate_cost_usd,
     extract_code_block,
+    extract_code_from_payload,
     extract_json_payload,
 )
 from stratashift.agents.hydrogen_worker import EscalationPacket, HydrogenWorker, WorkerOutcome
@@ -311,13 +312,22 @@ class NeonOrchestrator:
 
             try:
                 data = extract_json_payload(response.text)
-                fixed_code = str(data.get("code", "")).strip()
-                fixed_tests = str(data.get("test_code", latest_artifact.test_code)).strip()
+                fixed_code, extracted_tests = extract_code_from_payload(
+                    data, fallback_text=response.text
+                )
+                fixed_tests = extracted_tests or latest_artifact.test_code
                 root_cause = str(data.get("root_cause", "Resolved semantic discrepancy."))
-                notes = [str(n) for n in data.get("translation_notes", [])]
+                raw_notes = data.get("translation_notes") or data.get("notes") or []
+                notes = [raw_notes] if isinstance(raw_notes, str) else [str(n) for n in raw_notes]
                 notes.insert(0, f"Neon root cause: {root_cause}")
             except ValueError:
-                fixed_code = extract_code_block(response.text, language="python").strip()
+                candidate = extract_code_block(response.text, language="python").strip()
+                fixed_code = (
+                    ""
+                    if candidate.startswith("```")
+                    or (candidate.startswith("{") and candidate.endswith("}"))
+                    else candidate
+                )
                 fixed_tests = latest_artifact.test_code
                 notes = ["Neon escalation code block fix."]
 
@@ -501,6 +511,16 @@ class NeonOrchestrator:
                 existing = self.state.get_unit(uid)
                 if resume and existing and existing.status == UnitStatus.PARITY_VERIFIED:
                     self._emit(f"  [Skip/Resume] `{uid}` already parity-verified.")
+                    certs = sorted(
+                        self.state.list_certificates(unit_id=uid),
+                        key=lambda c: (c.verified_at, 1 if c.passed else 0),
+                        reverse=True,
+                    )
+                    latest_by_ds: dict[str, ParityCertificate] = {}
+                    for c in certs:
+                        short_ds = c.dataset_name.split(".")[-1].lower()
+                        latest_by_ds.setdefault(short_ds, c)
+                    _record_unit_certificates(uid, list(latest_by_ds.values()))
                     metrics.units_verified += 1
                     continue
                 unit_obj = unit_map[uid]

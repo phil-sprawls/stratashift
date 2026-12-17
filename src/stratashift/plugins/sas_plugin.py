@@ -434,71 +434,104 @@ class SASSourcePlugin(SourcePlugin):
     def _extract_datasets(text: str) -> tuple[list[str], list[str]]:
         inputs: list[str] = []
         outputs: list[str] = []
+        first_read_step: dict[str, int] = {}
+        first_write_step: dict[str, int] = {}
 
         # Strip quoted string literals so prose inside TITLE / %PUT / notes never matches SQL/DATA clauses
         no_strings = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text)
 
-        def _add(target: list[str], tok: str) -> None:
+        def _is_system_view(ds: str) -> bool:
+            return ds.startswith(("dictionary.", "sashelp."))
+
+        def _add_in(tok: str, step_idx: int) -> None:
             cleaned = _clean_dataset_token(tok)
-            if cleaned and cleaned not in target:
-                target.append(cleaned)
+            if not cleaned or _is_system_view(cleaned):
+                return
+            if cleaned not in inputs:
+                inputs.append(cleaned)
+            first_read_step.setdefault(cleaned, step_idx)
 
-        # 1. DATA step outputs: `DATA a.b c.d;` at statement start
-        for m in re.finditer(r"(?im)(?:^|;)\s*DATA\s+([^;]+);", no_strings):
-            header = m.group(1)
-            for part in re.split(r"\s+", header):
-                if "=" in part or part.startswith("/"):
-                    break
-                _add(outputs, part)
+        def _add_out(tok: str, step_idx: int) -> None:
+            cleaned = _clean_dataset_token(tok)
+            if not cleaned or _is_system_view(cleaned):
+                return
+            if cleaned not in outputs:
+                outputs.append(cleaned)
+            first_write_step.setdefault(cleaned, step_idx)
 
-        # 2. DATA step inputs: `SET ...;`, `MERGE ...;`, `UPDATE ...;` at statement start
-        for m in re.finditer(
-            r"(?im)(?:^|;)\s*(?:SET|MERGE|UPDATE)\s+([^;]+);", no_strings
-        ):
-            cleaned_clause = re.sub(r"\([^)]*\)", " ", m.group(1))
-            for part in re.split(r"\s+", cleaned_clause):
-                if "=" in part or part.lower() in ("end", "nobs", "key", "point", "open"):
-                    continue
-                _add(inputs, part)
+        # Process step-by-step (separated by RUN;/QUIT;) so post-write self-audits
+        # like `proc print data=adam.adsl(obs=10);` are not misclassified as upstream inputs.
+        step_chunks = re.split(r"(?i)\b(?:RUN|QUIT)\s*;", no_strings)
+        for step_idx, chunk in enumerate(step_chunks):
+            if not chunk.strip():
+                continue
 
-        # 3. PROC SQL outputs & inputs (scoped strictly inside PROC SQL ... QUIT blocks)
-        for sql_block in re.finditer(
-            r"\bPROC\s+SQL\b.*?\bQUIT\s*;", no_strings, flags=re.IGNORECASE | re.DOTALL
-        ):
-            sql_text = sql_block.group(0)
+            # 1. DATA step outputs: `DATA a.b c.d;` at statement start
+            for m in re.finditer(r"(?im)(?:^|;)\s*DATA\s+([^;]+);", chunk):
+                header = m.group(1)
+                for part in re.split(r"\s+", header):
+                    if "=" in part or part.startswith("/"):
+                        break
+                    _add_out(part, step_idx)
+
+            # 2. DATA step inputs: `SET ...;`, `MERGE ...;`, `UPDATE ...;` at statement start
             for m in re.finditer(
-                r"\bCREATE\s+(?:TABLE|VIEW)\s+([A-Za-z_][A-Za-z0-9_.]*)",
-                sql_text,
-                flags=re.IGNORECASE,
+                r"(?im)(?:^|;)\s*(?:SET|MERGE|UPDATE)\s+([^;]+);", chunk
             ):
-                _add(outputs, m.group(1))
+                cleaned_clause = re.sub(r"\([^)]*\)", " ", m.group(1))
+                for part in re.split(r"\s+", cleaned_clause):
+                    if "=" in part or part.lower() in ("end", "nobs", "key", "point", "open"):
+                        continue
+                    _add_in(part, step_idx)
+
+            # 3. PROC SQL outputs & inputs
+            if re.search(r"\bPROC\s+SQL\b", chunk, flags=re.IGNORECASE):
+                sql_start = re.search(r"\bPROC\s+SQL\b", chunk, flags=re.IGNORECASE)
+                sql_text = chunk[sql_start.start() :] if sql_start else chunk
+                for m in re.finditer(
+                    r"\bCREATE\s+(?:TABLE|VIEW)\s+([A-Za-z_][A-Za-z0-9_.]*)",
+                    sql_text,
+                    flags=re.IGNORECASE,
+                ):
+                    _add_out(m.group(1), step_idx)
+
+                for m in re.finditer(
+                    r"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_.]*)",
+                    sql_text,
+                    flags=re.IGNORECASE,
+                ):
+                    _add_in(m.group(1), step_idx)
+
+            # 4. PROC options: `DATA=ds`, `OUT=ds`
+            for m in re.finditer(
+                r"\bDATA\s*=\s*([A-Za-z_][A-Za-z0-9_.]*)", chunk, flags=re.IGNORECASE
+            ):
+                _add_in(m.group(1), step_idx)
 
             for m in re.finditer(
-                r"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_.]*)",
-                sql_text,
-                flags=re.IGNORECASE,
+                r"\bOUT\s*=\s*([A-Za-z_][A-Za-z0-9_.]*)", chunk, flags=re.IGNORECASE
             ):
-                _add(inputs, m.group(1))
-
-        # 4. PROC options: `DATA=ds`, `OUT=ds`
-        for m in re.finditer(
-            r"\bDATA\s*=\s*([A-Za-z_][A-Za-z0-9_.]*)", no_strings, flags=re.IGNORECASE
-        ):
-            _add(inputs, m.group(1))
-
-        for m in re.finditer(
-            r"\bOUT\s*=\s*([A-Za-z_][A-Za-z0-9_.]*)", no_strings, flags=re.IGNORECASE
-        ):
-            _add(outputs, m.group(1))
+                _add_out(m.group(1), step_idx)
 
         def _is_temp_work(ds: str) -> bool:
             # In SAS, single-level names (`foo`) and `work.foo` are session-temporary tables.
             return ds.startswith("work.") or "." not in ds
 
-        # Remove temporary work datasets that the same script both writes and reads
+        # Remove:
+        # (a) temporary work datasets written & read inside the same script, and
+        # (b) persisted datasets written earlier in the script and only read in later steps
+        #     (e.g., `proc print data=sdtm.dm(obs=10);` audit checks after `data sdtm.dm;`).
         out_set = set(outputs)
         external_inputs = [
-            ds for ds in inputs if not (_is_temp_work(ds) and ds in out_set)
+            ds
+            for ds in inputs
+            if not (
+                ds in out_set
+                and (
+                    _is_temp_work(ds)
+                    or first_read_step.get(ds, -1) > first_write_step.get(ds, 10**9)
+                )
+            )
         ]
         # Prefer persisted two-level non-work datasets as primary outputs when present
         persisted_outputs = [ds for ds in outputs if not _is_temp_work(ds)]

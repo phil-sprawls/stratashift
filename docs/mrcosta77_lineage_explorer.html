@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StrataShift Lineage Explorer &amp; Blocker Board — MrCosta77 Clinical-data-to-CDISC (21 SAS Scripts, 4-Hop Live Proof)</title>
+  <style>
+    :root {
+      --bg: #080d1a; --panel: #11192e; --soft: #17223d; --border: #253457;
+      --text: #eef2ff; --muted: #8ea1c8; --accent: #2dd4bf;
+      --crit: #fb7185; --high: #fbbf24; --med: #38bdf8; --low: #94a3b8; --ok: #34d399; --violet: #a78bfa;
+      --code-bg: #0a1020; --svg-bg: #0a1122;
+    }
+    [data-theme="light"] {
+      --bg: #f8fafc; --panel: #ffffff; --soft: #f1f5f9; --border: #cbd5e1;
+      --text: #0f172a; --muted: #475569; --accent: #0d9488;
+      --crit: #e11d48; --high: #d97706; --med: #0284c7; --low: #64748b; --ok: #059669; --violet: #7c3aed;
+      --code-bg: #f1f5f9; --svg-bg: #f8fafc;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 24px 28px 60px; line-height: 1.45; }
+    .container { max-width: 1440px; margin: 0 auto; }
+    .topbar { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 18px; }
+    h1 { margin: 0 0 4px; font-size: 25px; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 13.5px; }
+    .btn { cursor: pointer; font-family: inherit; font-size: 12.5px; font-weight: 600; padding: 7px 13px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .view-tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+    .view-tab { cursor: pointer; font-family: inherit; font-size: 13.5px; font-weight: 700; padding: 9px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
+    .view-tab.active { background: rgba(45,212,191,0.14); border-color: var(--accent); color: var(--accent); }
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card-label { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.06em; font-weight: 700; }
+    .card-value { font-size: 25px; font-weight: 800; margin-top: 4px; color: var(--accent); }
+    .filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; background: var(--panel); padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
+    select, input { background: var(--code-bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-size: 13px; }
+    h2 { margin: 26px 0 10px; font-size: 17px; }
+    table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 13px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--soft); color: var(--muted); font-weight: 700; text-transform: uppercase; font-size: 11px; }
+    code { background: var(--code-bg); padding: 2px 6px; border-radius: 5px; font-size: 12px; color: var(--text); }
+    .desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .jump-link { cursor: pointer; background: none; border: none; padding: 0; color: inherit; text-align: left; }
+    .jump-link code { color: var(--accent); border: 1px solid rgba(45,212,191,0.3); }
+    .jump-link:hover code { background: rgba(45,212,191,0.16); }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 10.5px; letter-spacing: 0.03em; }
+    .badge-critical, .badge-failed { background: rgba(251,113,133,0.18); color: var(--crit); border: 1px solid rgba(251,113,133,0.4); }
+    .badge-high, .badge-migrated_shadow, .badge-repairing, .badge-tier_b_reengineer { background: rgba(251,191,36,0.18); color: var(--high); border: 1px solid rgba(251,191,36,0.4); }
+    .badge-medium, .badge-parity_certified, .badge-planned, .badge-discovered { background: rgba(56,189,248,0.18); color: var(--med); border: 1px solid rgba(56,189,248,0.4); }
+    .badge-low, .badge-sas_hydrated, .badge-state-sas_hydrated { background: rgba(148,163,184,0.18); color: var(--low); border: 1px solid rgba(148,163,184,0.35); }
+    .badge-ok, .badge-parity_verified, .badge-cutover_active, .badge-state-cutover_active { background: rgba(52,211,153,0.18); color: var(--ok); border: 1px solid rgba(52,211,153,0.4); }
+    .badge-state-migrated_shadow { background: rgba(251,191,36,0.18); color: var(--high); }
+    .badge-state-parity_certified { background: rgba(56,189,248,0.18); color: var(--med); }
+    .badge-script { background: rgba(167,139,250,0.18); color: var(--violet); }
+    .badge-table { background: rgba(45,212,191,0.18); color: var(--accent); }
+
+    /* Lineage Explorer Layout */
+    .lin-shell { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 1024px) { .lin-shell { grid-template-columns: 1fr; } }
+    .lin-sidebar { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+    .lin-search { width: 100%; margin-bottom: 10px; }
+    .kind-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .kind-pill { cursor: pointer; font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--muted); }
+    .kind-pill.active { border-color: var(--accent); color: var(--accent); background: rgba(45,212,191,0.12); }
+    .node-list { max-height: 620px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .node-item { cursor: pointer; text-align: left; width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--soft); color: var(--text); transition: border-color 0.12s; }
+    .node-item:hover, .node-item.selected { border-color: var(--accent); background: rgba(45,212,191,0.10); }
+    .node-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }
+    .node-item-name { font-weight: 700; font-size: 13px; word-break: break-all; }
+    .node-item-sub { font-size: 11px; color: var(--muted); word-break: break-all; }
+
+    .lin-main { display: flex; flex-direction: column; gap: 14px; }
+    .lin-svg-wrap { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+    .lin-svg-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .lin-svg-canvas { width: 100%; overflow-x: auto; background: var(--svg-bg); border: 1px solid var(--border); border-radius: 10px; }
+    .lin-svg-canvas svg { display: block; min-width: 720px; width: 100%; height: auto; }
+    .health-banner { padding: 10px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: var(--soft); }
+    .health-ok { border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.10); color: var(--ok); }
+    .health-warn { border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.10); color: var(--high); }
+    .health-bad { border-color: rgba(251,113,133,0.45); background: rgba(251,113,133,0.12); color: var(--crit); }
+
+    .trace-cols { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 14px; align-items: start; }
+    @media (max-width: 1100px) { .trace-cols { grid-template-columns: 1fr; } }
+    .trace-col { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+    .trace-col-title { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; }
+    .dep-card { cursor: pointer; width: 100%; text-align: left; padding: 9px 11px; margin-bottom: 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--soft); color: var(--text); }
+    .dep-card:hover { border-color: var(--accent); }
+    .hop-lbl { font-size: 10.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; margin: 10px 0 6px; }
+    .kv-grid { display: grid; grid-template-columns: 115px 1fr; gap: 6px 10px; font-size: 12.5px; margin-top: 10px; }
+    .kv-k { color: var(--muted); font-weight: 600; }
+    .mini-action { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--soft); margin-top: 8px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div>
+        <h1>StrataShift Lineage Explorer &amp; Action Control Plane</h1>
+        <div class="subtitle">Project: <strong>MrCosta77 Clinical-data-to-CDISC (21 SAS Scripts, 4-Hop Live Proof)</strong> &middot; 21 Scripts &middot; 18 Tables &middot; 6 Waves &middot; Zero-Server Interactive View</div>
+      </div>
+      <button class="btn" id="theme-btn">Light Mode</button>
+    </div>
+
+    <div class="kpis">
+      <div class="card"><div class="card-label">Scripts / Tables</div><div class="card-value">21 / 18</div></div>
+      <div class="card"><div class="card-label">Action Items</div><div class="card-value" id="visible-count">18</div></div>
+      <div class="card"><div class="card-label">Critical Blockers</div><div class="card-value" style="color:var(--crit)">2</div></div>
+      <div class="card"><div class="card-label">High Priority</div><div class="card-value" style="color:var(--high)">15</div></div>
+      <div class="card"><div class="card-label">Cohorts / Roles</div><div class="card-value">2 / 4</div></div>
+    </div>
+
+    <div class="view-tabs">
+      <button class="view-tab active" data-view="lineage">Lineage Explorer (Search &amp; Trace)</button>
+      <button class="view-tab" data-view="actions">Action &amp; Blocker Board (18)</button>
+    </div>
+
+    <!-- VIEW 1: INTERACTIVE LINEAGE EXPLORER -->
+    <section class="view-panel active" id="view-lineage">
+      <div class="lin-shell">
+        <aside class="lin-sidebar">
+          <input class="lin-search" id="lin-search" type="text" placeholder="Search script or table name..." />
+          <div class="kind-pills" id="lin-kind-pills">
+            <button class="kind-pill active" data-kind="all">All (39)</button>
+            <button class="kind-pill" data-kind="script">Scripts (21)</button>
+            <button class="kind-pill" data-kind="table">Tables (18)</button>
+            <button class="kind-pill" data-kind="attention">Needs Attention</button>
+          </div>
+          <div class="node-list" id="lin-node-list"></div>
+        </aside>
+
+        <div class="lin-main">
+          <div class="lin-svg-wrap">
+            <div class="lin-svg-head">
+              <strong id="lin-graph-title">Select a script or table to trace dependencies</strong>
+              <span class="subtitle">Click any node in the graph or lists below to re-center the trace</span>
+            </div>
+            <div class="lin-svg-canvas" id="lin-svg-canvas"></div>
+          </div>
+
+          <div class="health-banner" id="lin-health-banner">Select a node on the left to inspect upstream readiness and downstream blast radius.</div>
+
+          <div class="trace-cols">
+            <div class="trace-col">
+              <div class="trace-col-title"><span>&larr; Upstream Dependencies</span><span id="up-count">0</span></div>
+              <div id="lin-upstream"></div>
+            </div>
+            <div class="trace-col" style="border-color:var(--accent)">
+              <div class="trace-col-title"><span style="color:var(--accent)">Selected Focus Node</span><span id="focus-kind"></span></div>
+              <div id="lin-focus"></div>
+            </div>
+            <div class="trace-col">
+              <div class="trace-col-title"><span>Downstream Impact &rarr;</span><span id="down-count">0</span></div>
+              <div id="lin-downstream"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: ACTION BOARD & TABLE REGISTRY -->
+    <section class="view-panel" id="view-actions">
+      <div class="filters">
+        <select id="f-cohort"><option value="">All Cohorts</option><option value='shared-platform'>shared-platform</option><option value='treasury-rates'>treasury-rates</option></select>
+        <select id="f-role"><option value="">All Owner Roles</option><option value='Data Science / Platform'>Data Science / Platform</option><option value='Governance / Business'>Governance / Business</option><option value='Infra'>Infra</option><option value='Program Mgmt'>Program Mgmt</option></select>
+        <select id="f-priority">
+          <option value="">All Priorities</option>
+          <option value="critical">CRITICAL</option>
+          <option value="high">HIGH</option>
+          <option value="medium">MEDIUM</option>
+          <option value="low">LOW</option>
+        </select>
+        <select id="f-wave"><option value="">All Waves</option><option value='0'>Wave 0</option><option value='1'>Wave 1</option><option value='2'>Wave 2</option><option value='4'>Wave 4</option></select>
+        <input id="f-search" type="text" placeholder="Search unit, title, path..." style="min-width:240px;" />
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Action ID</th><th>Priority</th><th>Cohort</th><th>Owner Role</th>
+            <th>Assignee</th><th>Wave</th><th>Unit (Click to Trace)</th><th>Blast Radius</th><th>Action &amp; Context</th>
+          </tr>
+        </thead>
+        <tbody id="actions-body">
+          <tr class='action-row' data-cohort='shared-platform' data-role='Governance / Business' data-priority='critical' data-wave='1'><td><code>ACT-B60F0C09F3</code></td><td><span class='badge badge-critical'>CRITICAL</span></td><td>shared-platform</td><td>Governance / Business</td><td><code>enterprise-data-gov@corp.example</code></td><td>Wave 1</td><td><button class='jump-link' data-node='script:programs__adam_adsl' title='Trace in Lineage Explorer'><code>programs__adam_adsl</code></button></td><td><strong>8</strong></td><td><strong>[shared-platform] Resolve parity failure or sign waiver for programs__adam_adsl</strong><div class='desc'>Migrated unit `programs__adam_adsl` failed parity verification (see ParityCertificate). Fix target logic or record an approved fix-forward entry in `configs/parity_waivers.yaml`.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Governance / Business' data-priority='critical' data-wave='2'><td><code>ACT-3FA62774A3</code></td><td><span class='badge badge-critical'>CRITICAL</span></td><td>shared-platform</td><td>Governance / Business</td><td><code>enterprise-data-gov@corp.example</code></td><td>Wave 2</td><td><button class='jump-link' data-node='script:programs__adam_adae' title='Trace in Lineage Explorer'><code>programs__adam_adae</code></button></td><td><strong>4</strong></td><td><strong>[shared-platform] Resolve parity failure or sign waiver for programs__adam_adae</strong><div class='desc'>Migrated unit `programs__adam_adae` failed parity verification (see ParityCertificate). Fix target logic or record an approved fix-forward entry in `configs/parity_waivers.yaml`.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-BF3B4F671B</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_dm' title='Trace in Lineage Explorer'><code>programs__sdtm_dm</code></button></td><td><strong>10</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_dm</strong><div class='desc'>Unit `programs/sdtm_dm.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-49E45AADAF</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_ex' title='Trace in Lineage Explorer'><code>programs__sdtm_ex</code></button></td><td><strong>9</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_ex</strong><div class='desc'>Unit `programs/sdtm_ex.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-A9B3A5DEF8</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_ae' title='Trace in Lineage Explorer'><code>programs__sdtm_ae</code></button></td><td><strong>5</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_ae</strong><div class='desc'>Unit `programs/sdtm_ae.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-0B16F7C651</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_lb' title='Trace in Lineage Explorer'><code>programs__sdtm_lb</code></button></td><td><strong>3</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_lb</strong><div class='desc'>Unit `programs/sdtm_lb.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-29D2A7B06B</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_vs' title='Trace in Lineage Explorer'><code>programs__sdtm_vs</code></button></td><td><strong>3</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_vs</strong><div class='desc'>Unit `programs/sdtm_vs.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-BCD2AECF7F</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_ds' title='Trace in Lineage Explorer'><code>programs__sdtm_ds</code></button></td><td><strong>2</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_ds</strong><div class='desc'>Unit `programs/sdtm_ds.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-71C5CFBD8D</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_eg' title='Trace in Lineage Explorer'><code>programs__sdtm_eg</code></button></td><td><strong>2</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_eg</strong><div class='desc'>Unit `programs/sdtm_eg.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-C314D37BCF</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_mh' title='Trace in Lineage Explorer'><code>programs__sdtm_mh</code></button></td><td><strong>2</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_mh</strong><div class='desc'>Unit `programs/sdtm_mh.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-56C4C8E916</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__sdtm_sv' title='Trace in Lineage Explorer'><code>programs__sdtm_sv</code></button></td><td><strong>2</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_sv</strong><div class='desc'>Unit `programs/sdtm_sv.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='1'><td><code>ACT-F4FA256AD3</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 1</td><td><button class='jump-link' data-node='script:programs__sdtm_cm' title='Trace in Lineage Explorer'><code>programs__sdtm_cm</code></button></td><td><strong>2</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_cm</strong><div class='desc'>Unit `programs/sdtm_cm.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='treasury-rates' data-role='Infra' data-priority='high' data-wave='0'><td><code>ACT-FFB3A470F9</code></td><td><span class='badge badge-high'>HIGH</span></td><td>treasury-rates</td><td>Infra</td><td><code>nas-uc-bridge-ops@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__generate_define' title='Trace in Lineage Explorer'><code>programs__generate_define</code></button></td><td><strong>1</strong></td><td><strong>[treasury-rates] Provision UC Volume bridge for 1 external file(s) in programs__generate_define</strong><div class='desc'>Unit `programs/generate_define.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='2'><td><code>ACT-F3210CFF88</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 2</td><td><button class='jump-link' data-node='script:tlfs__tlf_table1' title='Trace in Lineage Explorer'><code>tlfs__tlf_table1</code></button></td><td><strong>1</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in tlfs__tlf_table1</strong><div class='desc'>Unit `tlfs/tlf_table1.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='4'><td><code>ACT-360EF64CE5</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 4</td><td><button class='jump-link' data-node='script:qc__qc_core' title='Trace in Lineage Explorer'><code>qc__qc_core</code></button></td><td><strong>1</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in qc__qc_core</strong><div class='desc'>Unit `qc/qc_core.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Data Science / Platform' data-priority='high' data-wave='4'><td><code>ACT-8F0B3A2B41</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Data Science / Platform</td><td><code>migration-eng@corp.example</code></td><td>Wave 4</td><td><button class='jump-link' data-node='script:tlfs__tlf_figure1' title='Trace in Lineage Explorer'><code>tlfs__tlf_figure1</code></button></td><td><strong>1</strong></td><td><strong>[shared-platform] Approve ML Runtime / Workflow replacement for Tier-C unit tlfs__tlf_figure1</strong><div class='desc'>Unit `tlfs/tlf_figure1.sas` is classified `tier_c_replace` (Contains statistical/OR PROC requiring Python ML/Stats replacement on Databricks ML Runtime.). Define Databricks ML Runtime (`statsmodels`/`scikit-learn`) or Workflows replacement and statistical parity tolerances.</div></td></tr><tr class='action-row' data-cohort='shared-platform' data-role='Infra' data-priority='high' data-wave='4'><td><code>ACT-32206B2B73</code></td><td><span class='badge badge-high'>HIGH</span></td><td>shared-platform</td><td>Infra</td><td><code>cloud-platform-infra@corp.example</code></td><td>Wave 4</td><td><button class='jump-link' data-node='script:tlfs__tlf_figure1' title='Trace in Lineage Explorer'><code>tlfs__tlf_figure1</code></button></td><td><strong>1</strong></td><td><strong>[shared-platform] Provision UC Volume bridge for 1 external file(s) in tlfs__tlf_figure1</strong><div class='desc'>Unit `tlfs/tlf_figure1.sas` references 1 external Excel/file path(s) (0 network share/drive-letter). Configure Self-Hosted IR / SharePoint sync into Unity Catalog Volumes and attach quarantine table validation before cutover.</div></td></tr><tr class='action-row' data-cohort='treasury-rates' data-role='Program Mgmt' data-priority='low' data-wave='0'><td><code>ACT-77B57834BE</code></td><td><span class='badge badge-low'>LOW</span></td><td>treasury-rates</td><td>Program Mgmt</td><td><code>treasury-vp@corp.example</code></td><td>Wave 0</td><td><button class='jump-link' data-node='script:programs__generate_define' title='Trace in Lineage Explorer'><code>programs__generate_define</code></button></td><td><strong>1</strong></td><td><strong>[treasury-rates] Align programs__generate_define cutover outside blackout window(s)</strong><div class='desc'>Cohort `treasury-rates` enforces blackout window(s): Annual Bid-Season Freeze (2027-02-01 to 2027-05-31). Target cutoff: 2027-06-30. Schedule shadow dual-run and Unity Catalog view flip outside freeze dates.</div></td></tr>
+        </tbody>
+      </table>
+
+      
+    <h2>Mixed-Estate Table Cutover Registry (18 tables)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Legacy SAS Table (Click to Trace)</th><th>Cutover State</th><th>Zero-Rewrite UC Routing View</th>
+          <th>Active Source Table</th><th>Latest Parity Cert</th>
+        </tr>
+      </thead>
+      <tbody><tr><td><button class='jump-link' data-node='table:adam.adae' title='Trace in Lineage Explorer'><code>adam.adae</code></button></td><td><span class='badge badge-state-parity_certified'>parity_certified</span></td><td><code>workspace.mig_routing.adam_adae</code></td><td><code>workspace.cdisc_adam.adae</code></td><td><code>cert_adam_adae_adae_aaa96a56</code></td></tr><tr><td><button class='jump-link' data-node='table:adam.adlb' title='Trace in Lineage Explorer'><code>adam.adlb</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.adam_adlb</code></td><td><code>workspace.sas_hydrated.adlb</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:adam.adsl' title='Trace in Lineage Explorer'><code>adam.adsl</code></button></td><td><span class='badge badge-state-parity_certified'>parity_certified</span></td><td><code>workspace.mig_routing.adam_adsl</code></td><td><code>workspace.cdisc_adam.adsl</code></td><td><code>cert_adam_adsl_adsl_d7a6745a</code></td></tr><tr><td><button class='jump-link' data-node='table:adam.adtte' title='Trace in Lineage Explorer'><code>adam.adtte</code></button></td><td><span class='badge badge-state-parity_certified'>parity_certified</span></td><td><code>workspace.mig_routing.adam_adtte</code></td><td><code>workspace.cdisc_adam.adtte</code></td><td><code>cert_adam_adtte_adtte_d8279552</code></td></tr><tr><td><button class='jump-link' data-node='table:adam.advs' title='Trace in Lineage Explorer'><code>adam.advs</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.adam_advs</code></td><td><code>workspace.sas_hydrated.advs</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:adam.qc_report' title='Trace in Lineage Explorer'><code>adam.qc_report</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.adam_qc_report</code></td><td><code>workspace.sas_hydrated.qc_report</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:meta_data' title='Trace in Lineage Explorer'><code>meta_data</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.meta_data</code></td><td><code>workspace.sas_hydrated.meta_data</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.ae' title='Trace in Lineage Explorer'><code>sdtm.ae</code></button></td><td><span class='badge badge-state-parity_certified'>parity_certified</span></td><td><code>workspace.mig_routing.sdtm_ae</code></td><td><code>workspace.cdisc_sdtm.ae</code></td><td><code>cert_sdtm_ae_ae_14344f82</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.cm' title='Trace in Lineage Explorer'><code>sdtm.cm</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_cm</code></td><td><code>workspace.sas_hydrated.cm</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.dm' title='Trace in Lineage Explorer'><code>sdtm.dm</code></button></td><td><span class='badge badge-state-parity_certified'>parity_certified</span></td><td><code>workspace.mig_routing.sdtm_dm</code></td><td><code>workspace.cdisc_sdtm.dm</code></td><td><code>cert_sdtm_dm_dm_8be67142</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.ds' title='Trace in Lineage Explorer'><code>sdtm.ds</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_ds</code></td><td><code>workspace.sas_hydrated.ds</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.eg' title='Trace in Lineage Explorer'><code>sdtm.eg</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_eg</code></td><td><code>workspace.sas_hydrated.eg</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.ex' title='Trace in Lineage Explorer'><code>sdtm.ex</code></button></td><td><span class='badge badge-state-parity_certified'>parity_certified</span></td><td><code>workspace.mig_routing.sdtm_ex</code></td><td><code>workspace.cdisc_sdtm.ex</code></td><td><code>cert_sdtm_ex_ex_408b73cb</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.lb' title='Trace in Lineage Explorer'><code>sdtm.lb</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_lb</code></td><td><code>workspace.sas_hydrated.lb</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.mh' title='Trace in Lineage Explorer'><code>sdtm.mh</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_mh</code></td><td><code>workspace.sas_hydrated.mh</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.sv' title='Trace in Lineage Explorer'><code>sdtm.sv</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_sv</code></td><td><code>workspace.sas_hydrated.sv</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:sdtm.vs' title='Trace in Lineage Explorer'><code>sdtm.vs</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.sdtm_vs</code></td><td><code>workspace.sas_hydrated.vs</code></td><td><code>—</code></td></tr><tr><td><button class='jump-link' data-node='table:unique_vars' title='Trace in Lineage Explorer'><code>unique_vars</code></button></td><td><span class='badge badge-state-sas_hydrated'>sas_hydrated</span></td><td><code>workspace.mig_routing.unique_vars</code></td><td><code>workspace.sas_hydrated.unique_vars</code></td><td><code>—</code></td></tr></tbody>
+    </table>
+    </section>
+  </div>
+
+  <script>
+    const LINEAGE_DATA = {"nodes": [{"id": "script:programs__00_setup", "kind": "script", "label": "programs__00_setup", "subtitle": "programs/00_setup.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 3.7, "line_count": 40, "hazards": ["SAS_DYNAMIC_MACRO_VAR"], "external_files": [], "last_error": "", "inputs": [], "outputs": [], "actions": []}, {"id": "script:programs__generate_define", "kind": "script", "label": "programs__generate_define", "subtitle": "programs/generate_define.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "treasury-rates", "owner": "treasury-data-lead@corp.example", "complexity": 19.6, "line_count": 254, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_NODUPKEY_ORDER", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./tlfs/define.xml"], "last_error": "", "inputs": [], "outputs": ["table:meta_data", "table:unique_vars"], "actions": [{"action_id": "ACT-FFB3A470F9", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "nas-uc-bridge-ops@corp.example", "title": "[treasury-rates] Provision UC Volume bridge for 1 external file(s) in programs__generate_define"}, {"action_id": "ACT-77B57834BE", "rule_id": "BLACKOUT_FREEZE_GUARD", "priority": "low", "owner_role": "Program Mgmt", "assignee": "treasury-vp@corp.example", "title": "[treasury-rates] Align programs__generate_define cutover outside blackout window(s)"}]}, {"id": "script:programs__sdtm_ae", "kind": "script", "label": "programs__sdtm_ae", "subtitle": "programs/sdtm_ae.sas", "status": "parity_verified", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 14.8, "line_count": 98, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_ae.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.ae"], "actions": [{"action_id": "ACT-A9B3A5DEF8", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_ae"}]}, {"id": "script:programs__sdtm_dm", "kind": "script", "label": "programs__sdtm_dm", "subtitle": "programs/sdtm_dm.sas", "status": "parity_verified", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 14.4, "line_count": 110, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_demog.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.dm"], "actions": [{"action_id": "ACT-BF3B4F671B", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_dm"}]}, {"id": "script:programs__sdtm_ds", "kind": "script", "label": "programs__sdtm_ds", "subtitle": "programs/sdtm_ds.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 13.4, "line_count": 45, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_demog.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.ds"], "actions": [{"action_id": "ACT-BCD2AECF7F", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_ds"}]}, {"id": "script:programs__sdtm_eg", "kind": "script", "label": "programs__sdtm_eg", "subtitle": "programs/sdtm_eg.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 13.2, "line_count": 62, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_ecg.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.eg"], "actions": [{"action_id": "ACT-71C5CFBD8D", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_eg"}]}, {"id": "script:programs__sdtm_ex", "kind": "script", "label": "programs__sdtm_ex", "subtitle": "programs/sdtm_ex.sas", "status": "parity_verified", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 14.2, "line_count": 77, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_exposure.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.ex"], "actions": [{"action_id": "ACT-49E45AADAF", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_ex"}]}, {"id": "script:programs__sdtm_lb", "kind": "script", "label": "programs__sdtm_lb", "subtitle": "programs/sdtm_lb.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 15.2, "line_count": 114, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_lab.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.lb"], "actions": [{"action_id": "ACT-0B16F7C651", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_lb"}]}, {"id": "script:programs__sdtm_mh", "kind": "script", "label": "programs__sdtm_mh", "subtitle": "programs/sdtm_mh.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 12.8, "line_count": 44, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_mh.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.mh"], "actions": [{"action_id": "ACT-C314D37BCF", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_mh"}]}, {"id": "script:programs__sdtm_sv", "kind": "script", "label": "programs__sdtm_sv", "subtitle": "programs/sdtm_sv.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 13.6, "line_count": 53, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_vitals.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.sv"], "actions": [{"action_id": "ACT-56C4C8E916", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_sv"}]}, {"id": "script:programs__sdtm_vs", "kind": "script", "label": "programs__sdtm_vs", "subtitle": "programs/sdtm_vs.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 0, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 14.8, "line_count": 101, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_vitals.csv"], "last_error": "", "inputs": [], "outputs": ["table:sdtm.vs"], "actions": [{"action_id": "ACT-29D2A7B06B", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_vs"}]}, {"id": "script:programs__adam_adsl", "kind": "script", "label": "programs__adam_adsl", "subtitle": "programs/adam_adsl.sas", "status": "failed", "disposition": "tier_a_autonomous", "wave": 1, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 15.2, "line_count": 100, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MERGE_SEMANTICS", "SAS_MISSING_COMPARISON"], "external_files": [], "last_error": "", "inputs": ["table:sdtm.dm", "table:sdtm.ex"], "outputs": ["table:adam.adsl"], "actions": [{"action_id": "ACT-B60F0C09F3", "rule_id": "PARITY_WAIVER_REVIEW", "priority": "critical", "owner_role": "Governance / Business", "assignee": "enterprise-data-gov@corp.example", "title": "[shared-platform] Resolve parity failure or sign waiver for programs__adam_adsl"}]}, {"id": "script:programs__sdtm_cm", "kind": "script", "label": "programs__sdtm_cm", "subtitle": "programs/sdtm_cm.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 1, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 17.4, "line_count": 106, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MERGE_SEMANTICS", "SAS_MISSING_COMPARISON", "SAS_CUSTOM_FORMAT", "SAS_DYNAMIC_MACRO_VAR"], "external_files": ["&project_path./data/raw/raw_conmeds.csv"], "last_error": "", "inputs": ["table:sdtm.dm"], "outputs": ["table:sdtm.cm"], "actions": [{"action_id": "ACT-F4FA256AD3", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in programs__sdtm_cm"}]}, {"id": "script:programs__adam_adae", "kind": "script", "label": "programs__adam_adae", "subtitle": "programs/adam_adae.sas", "status": "failed", "disposition": "tier_a_autonomous", "wave": 2, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 15.3, "line_count": 103, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MERGE_SEMANTICS", "SAS_MISSING_COMPARISON"], "external_files": [], "last_error": "", "inputs": ["table:adam.adsl", "table:sdtm.ae"], "outputs": ["table:adam.adae"], "actions": [{"action_id": "ACT-3FA62774A3", "rule_id": "PARITY_WAIVER_REVIEW", "priority": "critical", "owner_role": "Governance / Business", "assignee": "enterprise-data-gov@corp.example", "title": "[shared-platform] Resolve parity failure or sign waiver for programs__adam_adae"}]}, {"id": "script:programs__adam_adlb", "kind": "script", "label": "programs__adam_adlb", "subtitle": "programs/adam_adlb.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 2, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 16.2, "line_count": 141, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MERGE_SEMANTICS", "SAS_MISSING_COMPARISON"], "external_files": [], "last_error": "", "inputs": ["table:adam.adsl", "table:sdtm.lb"], "outputs": ["table:adam.adlb"], "actions": []}, {"id": "script:programs__adam_advs", "kind": "script", "label": "programs__adam_advs", "subtitle": "programs/adam_advs.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 2, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 15.3, "line_count": 106, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MERGE_SEMANTICS", "SAS_MISSING_COMPARISON"], "external_files": [], "last_error": "", "inputs": ["table:adam.adsl", "table:sdtm.vs"], "outputs": ["table:adam.advs"], "actions": []}, {"id": "script:tlfs__tlf_table1", "kind": "script", "label": "tlfs__tlf_table1", "subtitle": "tlfs/tlf_table1.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 2, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 4.6, "line_count": 39, "hazards": ["SAS_DYNAMIC_MACRO_VAR", "SAS_ODS_REPORT_DELIVERABLE"], "external_files": ["&project_path./tlfs/tlf_table1.rtf"], "last_error": "", "inputs": ["table:adam.adsl"], "outputs": [], "actions": [{"action_id": "ACT-F3210CFF88", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in tlfs__tlf_table1"}]}, {"id": "script:programs__adam_adtte", "kind": "script", "label": "programs__adam_adtte", "subtitle": "programs/adam_adtte.sas", "status": "parity_verified", "disposition": "tier_a_autonomous", "wave": 3, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 14.4, "line_count": 69, "hazards": ["SAS_RETAIN_BY_GROUP", "SAS_MERGE_SEMANTICS", "SAS_MISSING_COMPARISON"], "external_files": [], "last_error": "", "inputs": ["table:adam.adae", "table:adam.adsl"], "outputs": ["table:adam.adtte"], "actions": []}, {"id": "script:qc__qc_core", "kind": "script", "label": "qc__qc_core", "subtitle": "qc/qc_core.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 4, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 24.2, "line_count": 571, "hazards": ["SAS_MISSING_COMPARISON", "SAS_DYNAMIC_MACRO_VAR", "SAS_ODS_REPORT_DELIVERABLE"], "external_files": ["&project_path./tlfs/qc_report.rtf"], "last_error": "", "inputs": ["table:adam.adae", "table:adam.adlb", "table:adam.adsl", "table:adam.adtte", "table:adam.advs", "table:sdtm.ae", "table:sdtm.cm", "table:sdtm.dm", "table:sdtm.ds", "table:sdtm.eg", "table:sdtm.ex", "table:sdtm.lb", "table:sdtm.mh", "table:sdtm.sv", "table:sdtm.vs"], "outputs": ["table:adam.qc_report"], "actions": [{"action_id": "ACT-360EF64CE5", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in qc__qc_core"}]}, {"id": "script:tlfs__tlf_figure1", "kind": "script", "label": "tlfs__tlf_figure1", "subtitle": "tlfs/tlf_figure1.sas", "status": "planned", "disposition": "tier_c_replace", "wave": 4, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 7.5, "line_count": 34, "hazards": ["SAS_DYNAMIC_MACRO_VAR", "SAS_STATISTICAL_OR_PROC", "SAS_ODS_REPORT_DELIVERABLE"], "external_files": ["&project_path./tlfs/tlf_figure1.rtf"], "last_error": "", "inputs": ["table:adam.adtte"], "outputs": [], "actions": [{"action_id": "ACT-8F0B3A2B41", "rule_id": "TIER_C_REPLACEMENT", "priority": "high", "owner_role": "Data Science / Platform", "assignee": "migration-eng@corp.example", "title": "[shared-platform] Approve ML Runtime / Workflow replacement for Tier-C unit tlfs__tlf_figure1"}, {"action_id": "ACT-32206B2B73", "rule_id": "UNC_EXCEL_BRIDGE", "priority": "high", "owner_role": "Infra", "assignee": "cloud-platform-infra@corp.example", "title": "[shared-platform] Provision UC Volume bridge for 1 external file(s) in tlfs__tlf_figure1"}]}, {"id": "script:run_all", "kind": "script", "label": "run_all", "subtitle": "run_all.sas", "status": "planned", "disposition": "tier_a_autonomous", "wave": 5, "cohort": "shared-platform", "owner": "migration-eng@corp.example", "complexity": 2.4, "line_count": 36, "hazards": ["SAS_DYNAMIC_MACRO_VAR"], "external_files": [], "last_error": "", "inputs": [], "outputs": [], "actions": []}, {"id": "table:adam.adae", "kind": "table", "label": "adam.adae", "subtitle": "workspace.mig_routing.adam_adae", "status": "parity_certified", "cohort": "unassigned", "owner": "", "active_source": "workspace.cdisc_adam.adae", "sas_hydrated_table": "workspace.sas_hydrated.adae", "databricks_target_table": "workspace.cdisc_adam.adae", "routing_view": "workspace.mig_routing.adam_adae", "last_certificate_id": "cert_adam_adae_adae_aaa96a56", "wave": null, "actions": []}, {"id": "table:adam.adlb", "kind": "table", "label": "adam.adlb", "subtitle": "workspace.mig_routing.adam_adlb", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.adlb", "sas_hydrated_table": "workspace.sas_hydrated.adlb", "databricks_target_table": "workspace.silver_curated.adlb", "routing_view": "workspace.mig_routing.adam_adlb", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:adam.adsl", "kind": "table", "label": "adam.adsl", "subtitle": "workspace.mig_routing.adam_adsl", "status": "parity_certified", "cohort": "unassigned", "owner": "", "active_source": "workspace.cdisc_adam.adsl", "sas_hydrated_table": "workspace.sas_hydrated.adsl", "databricks_target_table": "workspace.cdisc_adam.adsl", "routing_view": "workspace.mig_routing.adam_adsl", "last_certificate_id": "cert_adam_adsl_adsl_d7a6745a", "wave": null, "actions": []}, {"id": "table:adam.adtte", "kind": "table", "label": "adam.adtte", "subtitle": "workspace.mig_routing.adam_adtte", "status": "parity_certified", "cohort": "unassigned", "owner": "", "active_source": "workspace.cdisc_adam.adtte", "sas_hydrated_table": "workspace.sas_hydrated.adtte", "databricks_target_table": "workspace.cdisc_adam.adtte", "routing_view": "workspace.mig_routing.adam_adtte", "last_certificate_id": "cert_adam_adtte_adtte_d8279552", "wave": null, "actions": []}, {"id": "table:adam.advs", "kind": "table", "label": "adam.advs", "subtitle": "workspace.mig_routing.adam_advs", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.advs", "sas_hydrated_table": "workspace.sas_hydrated.advs", "databricks_target_table": "workspace.silver_curated.advs", "routing_view": "workspace.mig_routing.adam_advs", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:adam.qc_report", "kind": "table", "label": "adam.qc_report", "subtitle": "workspace.mig_routing.adam_qc_report", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.qc_report", "sas_hydrated_table": "workspace.sas_hydrated.qc_report", "databricks_target_table": "workspace.gold_analytics.qc_report", "routing_view": "workspace.mig_routing.adam_qc_report", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:meta_data", "kind": "table", "label": "meta_data", "subtitle": "workspace.mig_routing.meta_data", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.meta_data", "sas_hydrated_table": "workspace.sas_hydrated.meta_data", "databricks_target_table": "workspace.silver_curated.meta_data", "routing_view": "workspace.mig_routing.meta_data", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.ae", "kind": "table", "label": "sdtm.ae", "subtitle": "workspace.mig_routing.sdtm_ae", "status": "parity_certified", "cohort": "unassigned", "owner": "", "active_source": "workspace.cdisc_sdtm.ae", "sas_hydrated_table": "workspace.sas_hydrated.ae", "databricks_target_table": "workspace.cdisc_sdtm.ae", "routing_view": "workspace.mig_routing.sdtm_ae", "last_certificate_id": "cert_sdtm_ae_ae_14344f82", "wave": null, "actions": []}, {"id": "table:sdtm.cm", "kind": "table", "label": "sdtm.cm", "subtitle": "workspace.mig_routing.sdtm_cm", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.cm", "sas_hydrated_table": "workspace.sas_hydrated.cm", "databricks_target_table": "workspace.silver_curated.cm", "routing_view": "workspace.mig_routing.sdtm_cm", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.dm", "kind": "table", "label": "sdtm.dm", "subtitle": "workspace.mig_routing.sdtm_dm", "status": "parity_certified", "cohort": "unassigned", "owner": "", "active_source": "workspace.cdisc_sdtm.dm", "sas_hydrated_table": "workspace.sas_hydrated.dm", "databricks_target_table": "workspace.cdisc_sdtm.dm", "routing_view": "workspace.mig_routing.sdtm_dm", "last_certificate_id": "cert_sdtm_dm_dm_8be67142", "wave": null, "actions": []}, {"id": "table:sdtm.ds", "kind": "table", "label": "sdtm.ds", "subtitle": "workspace.mig_routing.sdtm_ds", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.ds", "sas_hydrated_table": "workspace.sas_hydrated.ds", "databricks_target_table": "workspace.silver_curated.ds", "routing_view": "workspace.mig_routing.sdtm_ds", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.eg", "kind": "table", "label": "sdtm.eg", "subtitle": "workspace.mig_routing.sdtm_eg", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.eg", "sas_hydrated_table": "workspace.sas_hydrated.eg", "databricks_target_table": "workspace.silver_curated.eg", "routing_view": "workspace.mig_routing.sdtm_eg", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.ex", "kind": "table", "label": "sdtm.ex", "subtitle": "workspace.mig_routing.sdtm_ex", "status": "parity_certified", "cohort": "unassigned", "owner": "", "active_source": "workspace.cdisc_sdtm.ex", "sas_hydrated_table": "workspace.sas_hydrated.ex", "databricks_target_table": "workspace.cdisc_sdtm.ex", "routing_view": "workspace.mig_routing.sdtm_ex", "last_certificate_id": "cert_sdtm_ex_ex_408b73cb", "wave": null, "actions": []}, {"id": "table:sdtm.lb", "kind": "table", "label": "sdtm.lb", "subtitle": "workspace.mig_routing.sdtm_lb", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.lb", "sas_hydrated_table": "workspace.sas_hydrated.lb", "databricks_target_table": "workspace.silver_curated.lb", "routing_view": "workspace.mig_routing.sdtm_lb", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.mh", "kind": "table", "label": "sdtm.mh", "subtitle": "workspace.mig_routing.sdtm_mh", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.mh", "sas_hydrated_table": "workspace.sas_hydrated.mh", "databricks_target_table": "workspace.silver_curated.mh", "routing_view": "workspace.mig_routing.sdtm_mh", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.sv", "kind": "table", "label": "sdtm.sv", "subtitle": "workspace.mig_routing.sdtm_sv", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.sv", "sas_hydrated_table": "workspace.sas_hydrated.sv", "databricks_target_table": "workspace.silver_curated.sv", "routing_view": "workspace.mig_routing.sdtm_sv", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:sdtm.vs", "kind": "table", "label": "sdtm.vs", "subtitle": "workspace.mig_routing.sdtm_vs", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.vs", "sas_hydrated_table": "workspace.sas_hydrated.vs", "databricks_target_table": "workspace.silver_curated.vs", "routing_view": "workspace.mig_routing.sdtm_vs", "last_certificate_id": "", "wave": null, "actions": []}, {"id": "table:unique_vars", "kind": "table", "label": "unique_vars", "subtitle": "workspace.mig_routing.unique_vars", "status": "sas_hydrated", "cohort": "unassigned", "owner": "", "active_source": "workspace.sas_hydrated.unique_vars", "sas_hydrated_table": "workspace.sas_hydrated.unique_vars", "databricks_target_table": "workspace.silver_curated.unique_vars", "routing_view": "workspace.mig_routing.unique_vars", "last_certificate_id": "", "wave": null, "actions": []}], "edges": [{"source": "script:programs__generate_define", "target": "table:meta_data", "kind": "writes"}, {"source": "script:programs__generate_define", "target": "table:unique_vars", "kind": "writes"}, {"source": "script:programs__sdtm_ae", "target": "table:sdtm.ae", "kind": "writes"}, {"source": "script:programs__sdtm_dm", "target": "table:sdtm.dm", "kind": "writes"}, {"source": "script:programs__sdtm_ds", "target": "table:sdtm.ds", "kind": "writes"}, {"source": "script:programs__sdtm_eg", "target": "table:sdtm.eg", "kind": "writes"}, {"source": "script:programs__sdtm_ex", "target": "table:sdtm.ex", "kind": "writes"}, {"source": "script:programs__sdtm_lb", "target": "table:sdtm.lb", "kind": "writes"}, {"source": "script:programs__sdtm_mh", "target": "table:sdtm.mh", "kind": "writes"}, {"source": "script:programs__sdtm_sv", "target": "table:sdtm.sv", "kind": "writes"}, {"source": "script:programs__sdtm_vs", "target": "table:sdtm.vs", "kind": "writes"}, {"source": "table:sdtm.ex", "target": "script:programs__adam_adsl", "kind": "reads"}, {"source": "table:sdtm.dm", "target": "script:programs__adam_adsl", "kind": "reads"}, {"source": "script:programs__adam_adsl", "target": "table:adam.adsl", "kind": "writes"}, {"source": "table:sdtm.dm", "target": "script:programs__sdtm_cm", "kind": "reads"}, {"source": "script:programs__sdtm_cm", "target": "table:sdtm.cm", "kind": "writes"}, {"source": "table:adam.adsl", "target": "script:programs__adam_adae", "kind": "reads"}, {"source": "table:sdtm.ae", "target": "script:programs__adam_adae", "kind": "reads"}, {"source": "script:programs__adam_adae", "target": "table:adam.adae", "kind": "writes"}, {"source": "table:adam.adsl", "target": "script:programs__adam_adlb", "kind": "reads"}, {"source": "table:sdtm.lb", "target": "script:programs__adam_adlb", "kind": "reads"}, {"source": "script:programs__adam_adlb", "target": "table:adam.adlb", "kind": "writes"}, {"source": "table:adam.adsl", "target": "script:programs__adam_advs", "kind": "reads"}, {"source": "table:sdtm.vs", "target": "script:programs__adam_advs", "kind": "reads"}, {"source": "script:programs__adam_advs", "target": "table:adam.advs", "kind": "writes"}, {"source": "table:adam.adsl", "target": "script:tlfs__tlf_table1", "kind": "reads"}, {"source": "table:adam.adae", "target": "script:programs__adam_adtte", "kind": "reads"}, {"source": "table:adam.adsl", "target": "script:programs__adam_adtte", "kind": "reads"}, {"source": "script:programs__adam_adtte", "target": "table:adam.adtte", "kind": "writes"}, {"source": "table:adam.adsl", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:adam.adae", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:adam.advs", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:adam.adlb", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.dm", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.ae", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.ex", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.lb", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.vs", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:adam.adtte", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.eg", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.mh", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.sv", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.ds", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "table:sdtm.cm", "target": "script:qc__qc_core", "kind": "reads"}, {"source": "script:qc__qc_core", "target": "table:adam.qc_report", "kind": "writes"}, {"source": "table:adam.adtte", "target": "script:tlfs__tlf_figure1", "kind": "reads"}, {"source": "script:programs__00_setup", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_dm", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_ae", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_ex", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_lb", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_vs", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_cm", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_mh", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_eg", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_sv", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__sdtm_ds", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__adam_adsl", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__adam_adae", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__adam_advs", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__adam_adlb", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__adam_adtte", "target": "script:run_all", "kind": "include"}, {"source": "script:qc__qc_core", "target": "script:run_all", "kind": "include"}, {"source": "script:tlfs__tlf_table1", "target": "script:run_all", "kind": "include"}, {"source": "script:tlfs__tlf_figure1", "target": "script:run_all", "kind": "include"}, {"source": "script:programs__generate_define", "target": "script:run_all", "kind": "include"}]};
+
+    (function() {
+      // Theme toggle
+      const themeBtn = document.getElementById('theme-btn');
+      themeBtn.addEventListener('click', () => {
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        themeBtn.textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+      });
+
+      // Top View Switcher
+      const viewTabs = document.querySelectorAll('.view-tab');
+      function switchView(viewName) {
+        viewTabs.forEach(t => t.classList.toggle('active', t.dataset.view === viewName));
+        document.getElementById('view-lineage').classList.toggle('active', viewName === 'lineage');
+        document.getElementById('view-actions').classList.toggle('active', viewName === 'actions');
+      }
+      viewTabs.forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
+
+      // Action Board Filtering
+      const els = ['f-cohort','f-role','f-priority','f-wave','f-search'].map(id => document.getElementById(id));
+      function applyActionFilters() {
+        const [cohort, role, prio, wave, q] = els.map(e => e.value.toLowerCase());
+        let visible = 0;
+        document.querySelectorAll('tr.action-row').forEach(tr => {
+          const ok =
+            (!cohort || tr.dataset.cohort.toLowerCase() === cohort) &&
+            (!role || tr.dataset.role.toLowerCase() === role) &&
+            (!prio || tr.dataset.priority.toLowerCase() === prio) &&
+            (!wave || tr.dataset.wave === wave) &&
+            (!q || tr.innerText.toLowerCase().includes(q));
+          tr.style.display = ok ? '' : 'none';
+          if (ok) visible++;
+        });
+        document.getElementById('visible-count').textContent = String(visible);
+      }
+      els.forEach(e => { e.addEventListener('input', applyActionFilters); e.addEventListener('change', applyActionFilters); });
+
+      // Lineage Graph Indexes
+      const nodeMap = new Map();
+      const outAdj = new Map();
+      const inAdj = new Map();
+      LINEAGE_DATA.nodes.forEach(n => {
+        nodeMap.set(n.id, n);
+        outAdj.set(n.id, []);
+        inAdj.set(n.id, []);
+      });
+      LINEAGE_DATA.edges.forEach(e => {
+        if (outAdj.has(e.source) && inAdj.has(e.target)) {
+          outAdj.get(e.source).push(e.target);
+          inAdj.get(e.target).push(e.source);
+        }
+      });
+
+      function esc(s) {
+        return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      }
+
+      function statusColor(st) {
+        if (['parity_verified','cutover_active'].includes(st)) return '#34d399';
+        if (['parity_certified'].includes(st)) return '#38bdf8';
+        if (['failed'].includes(st)) return '#fb7185';
+        if (['migrated_shadow','repairing'].includes(st)) return '#fbbf24';
+        return '#94a3b8';
+      }
+
+      function needsAttention(n) {
+        if (['failed','migrated_shadow','repairing'].includes(n.status)) return true;
+        if (n.kind === 'script' && (n.actions || []).length > 0) return true;
+        if (n.kind === 'script' && ['tier_b_reengineer','tier_c_replace'].includes(n.disposition)) return true;
+        return false;
+      }
+
+      function bfs(startId, adj) {
+        const dist = new Map();
+        const q = [[startId, 0]];
+        const visited = new Set([startId]);
+        while (q.length) {
+          const [cur, d] = q.shift();
+          for (const nxt of (adj.get(cur) || [])) {
+            if (!visited.has(nxt)) {
+              visited.add(nxt);
+              dist.set(nxt, d + 1);
+              q.push([nxt, d + 1]);
+            }
+          }
+        }
+        return dist;
+      }
+
+      let selectedId = LINEAGE_DATA.nodes.length ? LINEAGE_DATA.nodes[0].id : null;
+      let kindFilter = 'all';
+      let searchQuery = '';
+
+      function renderSidebar() {
+        const listEl = document.getElementById('lin-node-list');
+        const q = searchQuery.trim().toLowerCase();
+        const filtered = LINEAGE_DATA.nodes.filter(n => {
+          if (kindFilter === 'script' && n.kind !== 'script') return false;
+          if (kindFilter === 'table' && n.kind !== 'table') return false;
+          if (kindFilter === 'attention' && !needsAttention(n)) return false;
+          if (!q) return true;
+          return (
+            n.label.toLowerCase().includes(q) ||
+            (n.subtitle || '').toLowerCase().includes(q) ||
+            (n.status || '').toLowerCase().includes(q) ||
+            (n.cohort || '').toLowerCase().includes(q)
+          );
+        });
+        if (!filtered.length) {
+          listEl.innerHTML = '<div class="desc" style="padding:10px;">No matching scripts or tables.</div>';
+          return;
+        }
+        listEl.innerHTML = filtered.map(n => `
+          <button class="node-item ${n.id === selectedId ? 'selected' : ''}" data-id="${esc(n.id)}">
+            <div class="node-item-top">
+              <span class="badge badge-${esc(n.kind)}">${n.kind.toUpperCase()}</span>
+              <span class="badge badge-${esc(n.status)}">${esc(n.status)}</span>
+            </div>
+            <div class="node-item-name">${esc(n.label)}</div>
+            <div class="node-item-sub">${esc(n.subtitle || n.cohort || '')}</div>
+          </button>
+        `).join('');
+        listEl.querySelectorAll('.node-item').forEach(btn => {
+          btn.addEventListener('click', () => selectNode(btn.dataset.id));
+        });
+      }
+
+      function renderDepList(containerId, distMap) {
+        const el = document.getElementById(containerId);
+        if (!distMap.size) {
+          el.innerHTML = '<div class="desc">None (leaf/root node in lineage).</div>';
+          return;
+        }
+        const byHop = new Map();
+        for (const [id, hop] of distMap.entries()) {
+          if (!byHop.has(hop)) byHop.set(hop, []);
+          byHop.get(hop).push(nodeMap.get(id));
+        }
+        const hops = Array.from(byHop.keys()).sort((a,b) => a - b);
+        el.innerHTML = hops.map(h => {
+          const cards = byHop.get(h).map(n => `
+            <button class="dep-card" data-id="${esc(n.id)}">
+              <div class="node-item-top">
+                <span class="badge badge-${esc(n.kind)}">${n.kind.toUpperCase()}</span>
+                <span class="badge badge-${esc(n.status)}">${esc(n.status)}</span>
+              </div>
+              <div class="node-item-name">${esc(n.label)}</div>
+              <div class="node-item-sub">${n.kind === 'table' ? esc(n.active_source || '') : esc('Wave ' + n.wave + ' · ' + (n.disposition || ''))}</div>
+            </button>
+          `).join('');
+          return `<div class="hop-lbl">Hop ${h} (${byHop.get(h).length})</div>` + cards;
+        }).join('');
+        el.querySelectorAll('.dep-card').forEach(btn => {
+          btn.addEventListener('click', () => selectNode(btn.dataset.id));
+        });
+      }
+
+      function renderMiniSvg(focus, upMap, downMap) {
+        const canvas = document.getElementById('lin-svg-canvas');
+        const directUp = Array.from(upMap.entries()).filter(([,h]) => h === 1).map(([id]) => nodeMap.get(id));
+        const farUp = Array.from(upMap.entries()).filter(([,h]) => h > 1).map(([id]) => nodeMap.get(id));
+        const directDown = Array.from(downMap.entries()).filter(([,h]) => h === 1).map(([id]) => nodeMap.get(id));
+        const farDown = Array.from(downMap.entries()).filter(([,h]) => h > 1).map(([id]) => nodeMap.get(id));
+
+        const cols = [];
+        if (farUp.length) cols.push({ title: 'Upstream (2+ hops)', nodes: farUp.slice(0, 6) });
+        if (directUp.length) cols.push({ title: 'Direct Upstream', nodes: directUp.slice(0, 6) });
+        cols.push({ title: 'Selected Focus', nodes: [focus], isFocus: true });
+        if (directDown.length) cols.push({ title: 'Direct Downstream', nodes: directDown.slice(0, 6) });
+        if (farDown.length) cols.push({ title: 'Downstream (2+ hops)', nodes: farDown.slice(0, 6) });
+
+        const colW = 215, gapX = 48, boxW = 190, boxH = 54, gapY = 14, padX = 24, padY = 38;
+        const maxRows = Math.max(...cols.map(c => c.nodes.length), 1);
+        const svgW = Math.max(720, padX * 2 + cols.length * colW + (cols.length - 1) * gapX);
+        const svgH = Math.max(165, padY + maxRows * (boxH + gapY) + 22);
+
+        const pos = new Map();
+        let headersSvg = '';
+        let boxesSvg = '';
+
+        cols.forEach((col, ci) => {
+          const x = padX + ci * (colW + gapX);
+          headersSvg += `<text x="${x + boxW/2}" y="22" text-anchor="middle" fill="#8ea1c8" font-size="11" font-weight="700">${esc(col.title.toUpperCase())}</text>`;
+          const totalH = col.nodes.length * boxH + (col.nodes.length - 1) * gapY;
+          const startY = padY + ((svgH - padY - 16) - totalH) / 2;
+          col.nodes.forEach((n, ri) => {
+            const y = startY + ri * (boxH + gapY);
+            pos.set(n.id, { x, y, cx: x + boxW / 2, cy: y + boxH / 2 });
+            const stroke = col.isFocus ? '#2dd4bf' : statusColor(n.status);
+            const sw = col.isFocus ? 2.5 : 1.7;
+            const shortLbl = n.label.length > 24 ? n.label.slice(0, 22) + '...' : n.label;
+            boxesSvg += `
+              <g class="svg-node" data-id="${esc(n.id)}" style="cursor:pointer;">
+                <rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="10" fill="#131c33" stroke="${stroke}" stroke-width="${sw}" />
+                <text x="${x + 10}" y="${y + 20}" fill="${n.kind === 'script' ? '#a78bfa' : '#2dd4bf'}" font-size="9.5" font-weight="800">${n.kind.toUpperCase()} &middot; ${esc(n.status).toUpperCase()}</text>
+                <text x="${x + 10}" y="${y + 39}" fill="#eef2ff" font-size="12" font-weight="700">${esc(shortLbl)}</text>
+              </g>
+            `;
+          });
+        });
+
+        let edgesSvg = '';
+        LINEAGE_DATA.edges.forEach(e => {
+          const a = pos.get(e.source);
+          const b = pos.get(e.target);
+          if (!a || !b) return;
+          const x1 = a.x + boxW;
+          const y1 = a.cy;
+          const x2 = b.x;
+          const y2 = b.cy;
+          const mx = (x1 + x2) / 2;
+          edgesSvg += `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#lin-arr)" />`;
+        });
+
+        canvas.innerHTML = `
+          <svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="lin-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+              </marker>
+            </defs>
+            ${headersSvg}
+            ${edgesSvg}
+            ${boxesSvg}
+          </svg>
+        `;
+        canvas.querySelectorAll('.svg-node').forEach(g => {
+          g.addEventListener('click', () => selectNode(g.getAttribute('data-id')));
+        });
+      }
+
+      function selectNode(id) {
+        if (!nodeMap.has(id)) return;
+        selectedId = id;
+        const focus = nodeMap.get(id);
+        const upMap = bfs(id, inAdj);
+        const downMap = bfs(id, outAdj);
+
+        document.getElementById('lin-graph-title').textContent = `Lineage Trace: ${focus.label} (${focus.kind})`;
+        document.getElementById('up-count').textContent = String(upMap.size);
+        document.getElementById('down-count').textContent = String(downMap.size);
+        document.getElementById('focus-kind').innerHTML = `<span class="badge badge-${esc(focus.kind)}">${focus.kind.toUpperCase()}</span>`;
+
+        // Upstream Health Banner
+        const upNodes = Array.from(upMap.keys()).map(nid => nodeMap.get(nid));
+        const badUp = upNodes.filter(n => ['failed','migrated_shadow','repairing'].includes(n.status));
+        const sasUp = upNodes.filter(n => n.status === 'sas_hydrated');
+        const banner = document.getElementById('lin-health-banner');
+        banner.className = 'health-banner';
+        if (badUp.length) {
+          banner.classList.add('health-bad');
+          banner.textContent = `Upstream Attention: ${badUp.length} upstream node(s) are failed/unproven (${badUp.map(n => n.label).join(', ')}). Downstream parity should remain gated or routed via sas_hydrated.`;
+        } else if (sasUp.length) {
+          banner.classList.add('health-warn');
+          banner.textContent = `Mixed-Estate Active: ${sasUp.length} upstream table(s) still originate in SAS (${sasUp.map(n => n.label).join(', ')}) and route via sas_hydrated mirrors.`;
+        } else {
+          banner.classList.add('health-ok');
+          banner.textContent = upNodes.length
+            ? `Upstream Healthy: All ${upNodes.length} upstream dependency node(s) are verified/certified.`
+            : `Root Node: No upstream dependencies; downstream blast radius covers ${downMap.size} node(s).`;
+        }
+
+        // Focus Card Details
+        const focusEl = document.getElementById('lin-focus');
+        if (focus.kind === 'script') {
+          const actsHtml = (focus.actions || []).length
+            ? '<div class="hop-lbl">Open Action Items (' + focus.actions.length + ')</div>' +
+              focus.actions.map(a => `
+                <div class="mini-action">
+                  <span class="badge badge-${esc(a.priority)}">${esc(a.priority.toUpperCase())}</span>
+                  <code>${esc(a.action_id)}</code> &middot; <strong>${esc(a.owner_role)}</strong>
+                  <div style="margin-top:3px;">${esc(a.title)}</div>
+                </div>
+              `).join('')
+            : '<div class="desc" style="margin-top:10px;">No open action items on this script.</div>';
+          focusEl.innerHTML = `
+            <div style="font-size:16px;font-weight:800;margin-bottom:6px;">${esc(focus.label)}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <span class="badge badge-${esc(focus.status)}">${esc(focus.status)}</span>
+              <span class="badge badge-${esc(focus.disposition)}">${esc(focus.disposition)}</span>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-k">Source Path</div><div><code>${esc(focus.subtitle)}</code></div>
+              <div class="kv-k">Wave</div><div>Wave ${esc(focus.wave)}</div>
+              <div class="kv-k">Cohort</div><div>${esc(focus.cohort)}</div>
+              <div class="kv-k">Owner</div><div><code>${esc(focus.owner || '—')}</code></div>
+              <div class="kv-k">LOC / Compl.</div><div>${esc(focus.line_count)} LOC / ${esc(focus.complexity)}</div>
+              <div class="kv-k">Hazards</div><div>${(focus.hazards || []).length ? focus.hazards.map(h => '<code>'+esc(h)+'</code>').join(' ') : 'None'}</div>
+              ${focus.last_error ? '<div class="kv-k">Last Error</div><div style="color:var(--crit)">'+esc(focus.last_error)+'</div>' : ''}
+            </div>
+            ${actsHtml}
+          `;
+        } else {
+          focusEl.innerHTML = `
+            <div style="font-size:16px;font-weight:800;margin-bottom:6px;">${esc(focus.label)}</div>
+            <div style="margin-bottom:8px;"><span class="badge badge-${esc(focus.status)}">${esc(focus.status)}</span></div>
+            <div class="kv-grid">
+              <div class="kv-k">Active Route</div><div><code>${esc(focus.active_source || '—')}</code></div>
+              <div class="kv-k">Routing View</div><div><code>${esc(focus.routing_view || '—')}</code></div>
+              <div class="kv-k">SAS Mirror</div><div><code>${esc(focus.sas_hydrated_table || '—')}</code></div>
+              <div class="kv-k">Databricks Tgt</div><div><code>${esc(focus.databricks_target_table || '—')}</code></div>
+              <div class="kv-k">Latest Cert</div><div><code>${esc(focus.last_certificate_id || '—')}</code></div>
+              <div class="kv-k">Cohort</div><div>${esc(focus.cohort)}</div>
+            </div>
+          `;
+        }
+
+        renderDepList('lin-upstream', upMap);
+        renderDepList('lin-downstream', downMap);
+        renderMiniSvg(focus, upMap, downMap);
+        renderSidebar();
+      }
+
+      // Wire search & filter pills
+      document.getElementById('lin-search').addEventListener('input', e => {
+        searchQuery = e.target.value;
+        renderSidebar();
+      });
+      document.querySelectorAll('#lin-kind-pills .kind-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          kindFilter = btn.dataset.kind;
+          document.querySelectorAll('#lin-kind-pills .kind-pill').forEach(p => p.classList.toggle('active', p === btn));
+          renderSidebar();
+        });
+      });
+
+      // Click-to-trace links inside Action Board and Table Registry
+      document.querySelectorAll('.jump-link').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const targetId = btn.dataset.node;
+          if (nodeMap.has(targetId)) {
+            switchView('lineage');
+            selectNode(targetId);
+          }
+        });
+      });
+
+      if (selectedId) selectNode(selectedId);
+      else renderSidebar();
+    })();
+  </script>
+</body>
+</html>

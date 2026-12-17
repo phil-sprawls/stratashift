@@ -18,6 +18,7 @@ from stratashift.agents.gemini_runtime import (
     create_backend,
     estimate_cost_usd,
     extract_code_block,
+    extract_code_from_payload,
     extract_json_payload,
 )
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
@@ -105,6 +106,17 @@ def test_extract_helpers_pricing_and_factory(monkeypatch: pytest.MonkeyPatch) ->
     assert extract_code_block("```python\nx = 1\n```") == "x = 1\n"
     assert extract_code_block("```\ny = 2\n```") == "y = 2\n"
     assert extract_code_block("z = 3") == "z = 3\n"
+    code, tests = extract_code_from_payload(
+        {
+            "artifacts": [
+                {"path": "jobs/sdtm_dm.py", "content": "def run_local(a, b):\n    return {}\n"},
+                {"path": "tests/test_sdtm_dm.py", "content": "def test_ok():\n    assert True\n"},
+            ]
+        }
+    )
+    assert "def run_local" in code
+    assert "def test_ok" in tests
+    assert extract_code_from_payload({}, fallback_text='```json\n{"not": "python"}\n```') == ("", "")
     assert estimate_cost_usd("gemini-4-neon", 1_000_000, 1_000_000) == pytest.approx(18.0)
 
     # Factory routing
@@ -421,3 +433,36 @@ def run_databricks(spark, catalog="c"): pass
     step2_state = store2.get_unit("02_step")
     assert step2_state is not None and step2_state.status == UnitStatus.FAILED
     assert "strict upstream parity gate" in (step2_state.last_error or "").lower()
+
+    # Now record an older failed cert ('silver.step1') AND a newer passing cert ('step1')
+    # and verify resume deduplicates by short dataset name so the newer passing cert wins!
+    from datetime import UTC, datetime, timedelta
+
+    t_old = datetime.now(UTC) - timedelta(minutes=5)
+    t_new = datetime.now(UTC)
+    store2.save_certificate(
+        ParityCertificate(
+            certificate_id="c_old_fail",
+            unit_id="01_step",
+            dataset_name="silver.step1",
+            passed=False,
+            overall_score=0.0,
+            verified_at=t_old,
+        )
+    )
+    store2.save_certificate(
+        ParityCertificate(
+            certificate_id="c_new_pass",
+            unit_id="01_step",
+            dataset_name="step1",
+            passed=True,
+            overall_score=1.0,
+            verified_at=t_new,
+        )
+    )
+    # Run wave 0 resume sync -> silver.step1 MUST become PARITY_CERTIFIED (not overwritten by c_old_fail)
+    await orch2.run_migration(plan, resume=True, strict_upstream=True)
+    synced = store2.get_table_entry("silver.step1")
+    assert synced is not None
+    assert synced.state == TableCutoverState.PARITY_CERTIFIED
+    assert synced.last_certificate_id == "c_new_pass"

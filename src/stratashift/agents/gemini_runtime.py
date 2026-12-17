@@ -135,6 +135,64 @@ def extract_code_block(text: str, language: str = "python") -> str:
     return text.strip() + "\n"
 
 
+def extract_code_from_payload(
+    data: dict[str, Any],
+    *,
+    fallback_text: str = "",
+) -> tuple[str, str]:
+    """Extract `(module_code, test_code)` from any LLM JSON response shape.
+
+    Handles both StrataShift's canonical schema (`{"code": "...", "test_code": "..."}`)
+    and nested file-list envelopes (`{"artifacts": [{"path": "...", "content": "..."}]}`
+    or `{"files": [...]}`), while refusing to fall back to raw ```json``` fences.
+    """
+    raw_code = (
+        data.get("code")
+        or data.get("python_code")
+        or data.get("module_code")
+        or data.get("content")
+        or ""
+    )
+    code = str(raw_code).strip() if isinstance(raw_code, str) else ""
+    raw_test = data.get("test_code") or ""
+    test_code = str(raw_test).strip() if isinstance(raw_test, str) else ""
+
+    if not code:
+        for list_key in ("artifacts", "files"):
+            entries = data.get(list_key)
+            if not isinstance(entries, list):
+                continue
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                item_path = str(item.get("path") or item.get("target_path") or "").lower()
+                item_body = (
+                    item.get("content")
+                    or item.get("code")
+                    or item.get("python_code")
+                    or ""
+                )
+                if not isinstance(item_body, str) or not item_body.strip():
+                    continue
+                if "test_" in item_path or item_path.startswith("tests/"):
+                    if not test_code:
+                        test_code = item_body.strip()
+                elif not code:
+                    code = item_body.strip()
+
+    if not code and fallback_text:
+        # Only accept an explicit ```python / ```py block — never raw ```json envelopes
+        py_matches: list[str] = re.findall(
+            r"```(?:python|py)\s*\n(.*?)```",
+            fallback_text,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        if py_matches:
+            code = max(py_matches, key=len).strip()
+
+    return code, test_code
+
+
 class GeminiInteractionsBackend:
     """Live Google GenAI Interactions API backend for Gemini 4 Neon & Hydrogen."""
 

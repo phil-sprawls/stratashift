@@ -88,7 +88,7 @@ class TableCutoverRegistry:
                 all_tables.add(norm)
             for in_ds in unit.inputs_read:
                 norm = _normalize_legacy_name(in_ds)
-                if norm.startswith("work."):
+                if norm.startswith(("work.", "dictionary.", "sashelp.")):
                     continue
                 all_tables.add(norm)
 
@@ -264,7 +264,7 @@ class TableCutoverRegistry:
 
         for raw_in in unit.inputs_read:
             norm = _normalize_legacy_name(raw_in)
-            if norm.startswith("work."):
+            if norm.startswith(("work.", "dictionary.", "sashelp.")):
                 continue
             entry = self.state.get_table_entry(norm)
             if entry is None:
@@ -276,6 +276,8 @@ class TableCutoverRegistry:
                         reason="Not registered in table_registry; assumed raw external/landing source.",
                     )
                 )
+                continue
+            if entry.producer_unit_id == unit.unit_id:
                 continue
 
             fresh, age = self.is_cert_fresh(entry, now=now)
