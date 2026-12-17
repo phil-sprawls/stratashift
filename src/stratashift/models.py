@@ -115,6 +115,43 @@ class MacroReference(BaseModel):
     line_number: int | None = None
 
 
+class RootSourceEngine(str, Enum):
+    """External origin system feeding a Wave 0 legacy SAS script."""
+
+    ORACLE = "oracle"
+    TERADATA = "teradata"
+    DB2 = "db2"
+    SNOWFLAKE = "snowflake"
+    POSTGRES = "postgres"
+    SQLSERVER = "sqlserver"
+    ODBC = "odbc"
+    SAS_READONLY = "sas_readonly"
+    FILE_UNC = "file_unc"
+    FILE_MAINFRAME = "file_mainframe"
+    FILE_RAW = "file_raw"
+    OTHER = "other"
+
+
+class RootAcquisitionState(str, Enum):
+    """Wave -1 acquisition & Databricks landing status of an external root source."""
+
+    UNMAPPED = "unmapped"
+    ALREADY_IN_DATABRICKS = "already_in_databricks"
+    NEEDS_ACQUISITION = "needs_acquisition"
+    BRIDGE_VIA_SAS_HYDRATED = "bridge_via_sas_hydrated"
+
+
+class RootSourceRef(BaseModel):
+    """External root source reference discovered statically in a legacy SAS script."""
+
+    source_id: str = Field(description="Canonical slug, e.g. 'oracle:ora.claims_hdr' or 'file_unc:rates_xlsx'.")
+    engine: RootSourceEngine = RootSourceEngine.OTHER
+    libref: str = ""
+    object_name: str = ""
+    connection_hint: str = ""
+    evidence_line: int | None = None
+
+
 class MigrationUnit(BaseModel):
     """A single discoverable legacy workflow unit (e.g., a .sas script or macro library)."""
 
@@ -141,6 +178,7 @@ class MigrationUnit(BaseModel):
     procs_used: list[str] = Field(default_factory=list)
     hazards: list[SemanticHazard] = Field(default_factory=list)
     external_files: list[ExternalFileRef] = Field(default_factory=list)
+    root_sources: list[RootSourceRef] = Field(default_factory=list)
     log_anomalies: list[LogAnomaly] = Field(default_factory=list)
     disposition: MigrationDisposition = MigrationDisposition.TIER_A_AUTONOMOUS
     disposition_reasons: list[str] = Field(default_factory=list)
@@ -438,3 +476,102 @@ class ActionItem(BaseModel):
     related_paths: list[str] = Field(default_factory=list)
     status: str = "open"
     labels: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# v0.4.0 Wave -1 Root Source Catalog & Shadow Dual-Run Circuit-Breaker Models
+# ---------------------------------------------------------------------------
+
+
+class RootSourceEntry(BaseModel):
+    """Authoritative Wave -1 catalog record for an external root source feeding SAS."""
+
+    source_id: str = Field(description="Canonical unique key, e.g. 'oracle:ora.claims_hdr'.")
+    engine: RootSourceEngine = RootSourceEngine.OTHER
+    legacy_ref: str = Field(description="Original SAS libref.table, DSN, or external path.")
+    connection_hint: str = ""
+    acquisition_state: RootAcquisitionState = RootAcquisitionState.UNMAPPED
+    databricks_bronze_table: str = Field(
+        default="",
+        description="Existing or target Unity Catalog Bronze table / Volume path.",
+    )
+    sas_hydrated_table: str = Field(
+        default="",
+        description="Unity Catalog mirror of what legacy SAS sees (used for Pre-Wave-0 parity or temporary bridge).",
+    )
+    adapter_sql: str = Field(
+        default="",
+        description="Optional SQL adapter/filter reconciling Bronze schema/CDC flags to SAS semantics.",
+    )
+    connector_type: str = Field(
+        default="",
+        description="e.g. 'lakeflow_connect', 'adf', 'fivetran', 'uc_volume_sync', 'autoloader'",
+    )
+    owner: str = ""
+    cohort: str = "unassigned"
+    consumer_unit_ids: list[str] = Field(default_factory=list)
+    root_parity_passed: bool | None = None
+    root_parity_certificate_id: str | None = None
+    root_parity_verified_at: datetime | None = None
+    notes: str = ""
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class RootSourceResolution(BaseModel):
+    """Pre-Wave-0 resolution decision for a single external root source."""
+
+    source_id: str
+    engine: RootSourceEngine
+    acquisition_state: RootAcquisitionState
+    decision: str = Field(
+        description="'READY_BRONZE', 'READY_SAS_BRIDGE', or 'BLOCKED'"
+    )
+    resolved_target: str = ""
+    root_parity_passed: bool | None = None
+    reason: str = ""
+
+
+class RootSourceGateReport(BaseModel):
+    """Wave -1 readiness gate report for a Wave 0 (or any root-consuming) unit."""
+
+    unit_id: str
+    passed: bool
+    strict_mode: bool = False
+    resolutions: list[RootSourceResolution] = Field(default_factory=list)
+    blocked_sources: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ShadowRunRecord(BaseModel):
+    """Single business-cycle shadow dual-run verification record for burn-in tracking."""
+
+    run_id: str
+    legacy_name: str
+    business_date: str = Field(description="ISO business date, e.g. '2026-12-31'.")
+    is_month_end: bool = False
+    certificate_id: str
+    passed: bool
+    overall_score: float = Field(ge=0.0, le=1.0)
+    mismatched_cells: int = 0
+    waived_cells: int = 0
+    row_count_delta: int = 0
+    circuit_breaker_triggered: bool = False
+    rollback_executed: bool = False
+    diagnostic_summary: str = ""
+    recorded_at: datetime = Field(default_factory=utc_now)
+
+
+class CutoverReadinessVerdict(BaseModel):
+    """Automated multi-cycle shadow burn-in readiness verdict for production cutover."""
+
+    legacy_name: str
+    ready_for_cutover: bool
+    consecutive_passes: int = 0
+    required_consecutive_passes: int = 14
+    month_end_passes: int = 0
+    required_month_end_passes: int = 1
+    total_runs: int = 0
+    recent_drift_dates: list[str] = Field(default_factory=list)
+    current_table_state: TableCutoverState = TableCutoverState.SAS_HYDRATED
+    circuit_breaker_events: int = 0
+    summary: str = ""

@@ -18,6 +18,8 @@ from stratashift.models import (
     MigrationMetrics,
     MigrationUnit,
     ParityCertificate,
+    RootSourceEntry,
+    ShadowRunRecord,
     SwarmTaskEvent,
     TableRegistryEntry,
     UnitStatus,
@@ -101,6 +103,25 @@ class StateStore:
                     producer_unit_id TEXT,
                     payload_json TEXT NOT NULL,
                     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS root_sources (
+                    source_id TEXT PRIMARY KEY,
+                    engine TEXT NOT NULL,
+                    acquisition_state TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS shadow_runs (
+                    run_id TEXT PRIMARY KEY,
+                    legacy_name TEXT NOT NULL,
+                    business_date TEXT NOT NULL,
+                    is_month_end INTEGER NOT NULL DEFAULT 0,
+                    passed INTEGER NOT NULL,
+                    circuit_breaker_triggered INTEGER NOT NULL DEFAULT 0,
+                    payload_json TEXT NOT NULL,
+                    recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
@@ -406,8 +427,101 @@ class StateStore:
             ).fetchall()
             return [TableRegistryEntry.model_validate_json(r["payload_json"]) for r in rows]
 
+    # ------------------------------------------------------------------
+    # v0.4.0 Wave -1 Root Source Catalog & Shadow Dual-Run Persistence
+    # ------------------------------------------------------------------
+
+    def upsert_root_source(self, entry: RootSourceEntry) -> None:
+        key = entry.source_id.strip().lower()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO root_sources (source_id, engine, acquisition_state, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(source_id) DO UPDATE SET
+                    engine = excluded.engine,
+                    acquisition_state = excluded.acquisition_state,
+                    payload_json = excluded.payload_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    key,
+                    entry.engine.value,
+                    entry.acquisition_state.value,
+                    entry.model_dump_json(),
+                ),
+            )
+
+    def get_root_source(self, source_id: str) -> RootSourceEntry | None:
+        key = source_id.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM root_sources WHERE source_id = ?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                return RootSourceEntry.model_validate_json(row["payload_json"])
+            # Fallback match by suffix/legacy_ref
+            rows = conn.execute(
+                "SELECT payload_json FROM root_sources WHERE source_id LIKE ?",
+                (f"%:{key}",),
+            ).fetchall()
+            if len(rows) == 1:
+                return RootSourceEntry.model_validate_json(rows[0]["payload_json"])
+            return None
+
+    def list_root_sources(self) -> list[RootSourceEntry]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM root_sources ORDER BY source_id ASC"
+            ).fetchall()
+            return [RootSourceEntry.model_validate_json(r["payload_json"]) for r in rows]
+
+    def save_shadow_run(self, record: ShadowRunRecord) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO shadow_runs (
+                    run_id, legacy_name, business_date, is_month_end, passed,
+                    circuit_breaker_triggered, payload_json, recorded_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    passed = excluded.passed,
+                    circuit_breaker_triggered = excluded.circuit_breaker_triggered,
+                    payload_json = excluded.payload_json,
+                    recorded_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    record.run_id,
+                    record.legacy_name.strip().lower(),
+                    record.business_date,
+                    1 if record.is_month_end else 0,
+                    1 if record.passed else 0,
+                    1 if record.circuit_breaker_triggered else 0,
+                    record.model_dump_json(),
+                ),
+            )
+
+    def list_shadow_runs(self, legacy_name: str | None = None) -> list[ShadowRunRecord]:
+        with self._connect() as conn:
+            if legacy_name:
+                rows = conn.execute(
+                    """
+                    SELECT payload_json FROM shadow_runs
+                    WHERE legacy_name = ?
+                    ORDER BY business_date ASC, recorded_at ASC
+                    """,
+                    (legacy_name.strip().lower(),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT payload_json FROM shadow_runs ORDER BY legacy_name ASC, business_date ASC, recorded_at ASC"
+                ).fetchall()
+            return [ShadowRunRecord.model_validate_json(r["payload_json"]) for r in rows]
+
     def export_audit_bundle(self, destination: Path) -> Path:
-        """Export the full migration state, table registry, certificates, and event ledger as JSON."""
+        """Export the full migration state, root sources, table registry, shadow runs, certificates, and event ledger."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         plan = self.load_wave_plan()
         contract = self.load_contract()
@@ -417,7 +531,9 @@ class StateStore:
             "architecture_contract": contract.model_dump(mode="json") if contract else None,
             "metrics": metrics.model_dump(mode="json") if metrics else None,
             "units": [u.model_dump(mode="json") for u in self.list_units()],
+            "root_sources": [r.model_dump(mode="json") for r in self.list_root_sources()],
             "table_registry": [t.model_dump(mode="json") for t in self.list_table_entries()],
+            "shadow_runs": [s.model_dump(mode="json") for s in self.list_shadow_runs()],
             "certificates": [c.model_dump(mode="json") for c in self.list_certificates()],
             "events": [e.model_dump(mode="json") for e in self.list_events(limit=1000)],
         }

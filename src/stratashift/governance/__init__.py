@@ -1,10 +1,14 @@
-"""Enterprise Governance & Mixed-Estate Control Plane (v0.3.0).
+"""Enterprise Governance & Mixed-Estate Control Plane (v0.4.0).
 
 Includes:
+- `RootSourceCatalog`: Wave -1 external root source discovery, `sources.yaml` mapping,
+  and Pre-Wave-0 Root Parity Gate.
 - `TableCutoverRegistry`: SAS-vs-Databricks cutover lifecycle, zero-rewrite UC routing views,
   and Pre-Usage Upstream Parity Gate.
+- `ShadowDualRunTracker`: Multi-cycle shadow burn-in streaks, cutover readiness gates,
+  and Autonomic Parity Circuit-Breaker rollback.
 - `LineageActionEngine`: Ownership overlays (`ownership.yaml`), deterministic node-criteria
-  action rules, idempotent Jira/ADO/GitHub/CSV exporters, and standalone HTML Blocker Board.
+  action rules, idempotent Jira/ADO/GitHub/CSV exporters, and standalone HTML Lineage Explorer.
 """
 
 from stratashift.governance.action_engine import (
@@ -20,6 +24,13 @@ from stratashift.governance.action_engine import (
     generate_action_board_html,
     load_ownership_overlay,
 )
+from stratashift.governance.root_sources import (
+    RootSourceCatalog,
+    RootSourcesOverlay,
+    SourceOverrideSpec,
+    load_sources_overlay,
+)
+from stratashift.governance.shadow_tracker import ShadowDualRunTracker
 from stratashift.governance.table_registry import (
     TableCutoverRegistry,
     sync_uc_routing_views,
@@ -29,6 +40,10 @@ __all__ = [
     "CohortOwnership",
     "LineageActionEngine",
     "OwnershipOverlay",
+    "RootSourceCatalog",
+    "RootSourcesOverlay",
+    "ShadowDualRunTracker",
+    "SourceOverrideSpec",
     "TableCutoverRegistry",
     "build_lineage_graph_data",
     "export_actions_ado_csv",
@@ -38,5 +53,6 @@ __all__ = [
     "export_actions_markdown",
     "generate_action_board_html",
     "load_ownership_overlay",
+    "load_sources_overlay",
     "sync_uc_routing_views",
 ]

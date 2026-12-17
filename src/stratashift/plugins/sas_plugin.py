@@ -24,6 +24,8 @@ from stratashift.models import (
     MacroReference,
     MigrationDisposition,
     MigrationUnit,
+    RootSourceEngine,
+    RootSourceRef,
     SemanticHazard,
 )
 from stratashift.plugins.base import SourcePlugin
@@ -261,6 +263,7 @@ class SASSourcePlugin(SourcePlugin):
         procs_used = self._extract_procs(clean)
         inputs_read, outputs_written = self._extract_datasets(clean)
         external_files = self._extract_external_files(raw_text, clean)
+        root_sources = self._extract_root_sources(raw_text, clean, inputs_read, external_files)
         hazards = self._detect_hazards(raw_text, clean)
         log_anomalies = analyze_sas_log(companion_log) if companion_log else []
 
@@ -306,6 +309,7 @@ class SASSourcePlugin(SourcePlugin):
             procs_used=procs_used,
             hazards=hazards,
             external_files=external_files,
+            root_sources=root_sources,
             log_anomalies=log_anomalies,
             disposition=disposition,
             disposition_reasons=disposition_reasons,
@@ -322,6 +326,191 @@ class SASSourcePlugin(SourcePlugin):
         ):
             result[m.group(1).lower()] = m.group(2)
         return result
+
+    @staticmethod
+    def _extract_root_sources(
+        raw_text: str,
+        clean_text: str,
+        inputs_read: list[str],
+        external_files: list[ExternalFileRef],
+    ) -> list[RootSourceRef]:
+        """Discover Wave -1 external root sources (RDBMS, pass-through SQL, read-only SAS libs, mainframe/UNC files)."""
+        engine_map: dict[str, RootSourceEngine] = {
+            "oracle": RootSourceEngine.ORACLE,
+            "teradata": RootSourceEngine.TERADATA,
+            "db2": RootSourceEngine.DB2,
+            "snowflake": RootSourceEngine.SNOWFLAKE,
+            "postgres": RootSourceEngine.POSTGRES,
+            "postgresql": RootSourceEngine.POSTGRES,
+            "sqlsvr": RootSourceEngine.SQLSERVER,
+            "sqlserver": RootSourceEngine.SQLSERVER,
+            "odbc": RootSourceEngine.ODBC,
+            "oledb": RootSourceEngine.ODBC,
+            "jdbc": RootSourceEngine.ODBC,
+        }
+
+        refs: list[RootSourceRef] = []
+        seen_ids: set[str] = set()
+
+        def _add_ref(ref: RootSourceRef) -> None:
+            key = ref.source_id.strip().lower()
+            if key and key not in seen_ids:
+                seen_ids.add(key)
+                refs.append(ref.model_copy(update={"source_id": key}))
+
+        # 1. Engine-typed RDBMS LIBNAMEs: `LIBNAME ora ORACLE path=... schema=...;`
+        rdbms_pattern = (
+            r"\bLIBNAME\s+([A-Za-z_][A-Za-z0-9_]*)\s+"
+            r"(ORACLE|TERADATA|DB2|SNOWFLAKE|POSTGRES(?:QL)?|SQLSVR|SQLSERVER|ODBC|OLEDB|JDBC)\b([^;]*);"
+        )
+        rdbms_libs: dict[str, tuple[RootSourceEngine, str, int]] = {}
+        for m in re.finditer(rdbms_pattern, clean_text, flags=re.IGNORECASE):
+            libref = m.group(1).lower()
+            eng = engine_map.get(m.group(2).lower(), RootSourceEngine.OTHER)
+            hint = re.sub(r"\s+", " ", m.group(3)).strip()[:120]
+            line_no = _line_of_offset(clean_text, m.start())
+            rdbms_libs[libref] = (eng, hint, line_no)
+
+            matched_tables = [ds for ds in inputs_read if ds.lower().startswith(f"{libref}.")]
+            if matched_tables:
+                for ds in matched_tables:
+                    _add_ref(
+                        RootSourceRef(
+                            source_id=f"{eng.value}:{ds.lower()}",
+                            engine=eng,
+                            libref=libref,
+                            object_name=ds.lower(),
+                            connection_hint=hint,
+                            evidence_line=line_no,
+                        )
+                    )
+            else:
+                _add_ref(
+                    RootSourceRef(
+                        source_id=f"{eng.value}:{libref}",
+                        engine=eng,
+                        libref=libref,
+                        object_name=libref,
+                        connection_hint=hint,
+                        evidence_line=line_no,
+                    )
+                )
+
+        # 2. Explicit PROC SQL pass-through: `CONNECT TO ORACLE (path=...); ... FROM CONNECTION TO ORACLE (...)`
+        for m in re.finditer(
+            r"\bCONNECT\s+TO\s+(ORACLE|TERADATA|DB2|SNOWFLAKE|POSTGRES(?:QL)?|SQLSVR|SQLSERVER|ODBC|OLEDB|JDBC)\b([^;]*);",
+            clean_text,
+            flags=re.IGNORECASE,
+        ):
+            eng_tok = m.group(1).lower()
+            eng = engine_map.get(eng_tok, RootSourceEngine.OTHER)
+            hint = re.sub(r"\s+", " ", m.group(2)).strip()[:120]
+            line_no = _line_of_offset(clean_text, m.start())
+
+            # Inspect tables inside `FROM CONNECTION TO <eng> ( ... )`
+            pt_tables: list[str] = []
+            for pt in re.finditer(
+                rf"\bFROM\s+CONNECTION\s+TO\s+{re.escape(eng_tok)}\s*\((.*?)\)",
+                clean_text,
+                flags=re.IGNORECASE | re.DOTALL,
+            ):
+                for tm in re.finditer(
+                    r"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_.$]*)",
+                    pt.group(1),
+                    flags=re.IGNORECASE,
+                ):
+                    tbl = tm.group(1).strip().lower()
+                    if tbl not in pt_tables:
+                        pt_tables.append(tbl)
+
+            if pt_tables:
+                for tbl in pt_tables:
+                    _add_ref(
+                        RootSourceRef(
+                            source_id=f"{eng.value}:{tbl}",
+                            engine=eng,
+                            libref=f"passthrough_{eng.value}",
+                            object_name=tbl,
+                            connection_hint=hint,
+                            evidence_line=line_no,
+                        )
+                    )
+            else:
+                _add_ref(
+                    RootSourceRef(
+                        source_id=f"{eng.value}:passthrough_{line_no}",
+                        engine=eng,
+                        libref=f"passthrough_{eng.value}",
+                        object_name="passthrough_sql",
+                        connection_hint=hint,
+                        evidence_line=line_no,
+                    )
+                )
+
+        # 3. Cross-domain read-only external SAS libraries (`LIBNAME act '/sasdata/act' access=readonly;`)
+        for m in re.finditer(
+            r"\bLIBNAME\s+([A-Za-z_][A-Za-z0-9_]*)\s+['\"]([^'\"]+)['\"][^;]*\bACCESS\s*=\s*READONLY\b",
+            clean_text,
+            flags=re.IGNORECASE,
+        ):
+            libref = m.group(1).lower()
+            if libref in rdbms_libs:
+                continue
+            path_hint = m.group(2).strip()
+            line_no = _line_of_offset(clean_text, m.start())
+            matched_tables = [ds for ds in inputs_read if ds.lower().startswith(f"{libref}.")]
+            if matched_tables:
+                for ds in matched_tables:
+                    _add_ref(
+                        RootSourceRef(
+                            source_id=f"sas_readonly:{ds.lower()}",
+                            engine=RootSourceEngine.SAS_READONLY,
+                            libref=libref,
+                            object_name=ds.lower(),
+                            connection_hint=path_hint,
+                            evidence_line=line_no,
+                        )
+                    )
+            else:
+                _add_ref(
+                    RootSourceRef(
+                        source_id=f"sas_readonly:{libref}",
+                        engine=RootSourceEngine.SAS_READONLY,
+                        libref=libref,
+                        object_name=libref,
+                        connection_hint=path_hint,
+                        evidence_line=line_no,
+                    )
+                )
+
+        # 4. External file drops & mainframe fixed-width INFILE statements
+        has_mainframe_opts = bool(re.search(r"\b(?:LRECL|RECFM\s*=\s*F|EBCDIC)\b", raw_text, flags=re.IGNORECASE))
+        for ext_ref in external_files:
+            if ext_ref.direction == "write":
+                continue
+            raw_p = ext_ref.raw_path.strip()
+            low_p = raw_p.lower()
+            slug = re.sub(r"[^a-z0-9_]+", "_", Path(raw_p.replace("\\", "/")).name.lower()).strip("_") or "file"
+            if low_p.endswith((".dat", ".ebc", ".ebcdic")) or (
+                has_mainframe_opts and ext_ref.file_format in ("flat_file", "delimited", "other")
+            ):
+                eng = RootSourceEngine.FILE_MAINFRAME
+            elif ext_ref.is_network_share or ext_ref.file_format in ("excel", "xlsx", "xls"):
+                eng = RootSourceEngine.FILE_UNC
+            else:
+                eng = RootSourceEngine.FILE_RAW
+            _add_ref(
+                RootSourceRef(
+                    source_id=f"{eng.value}:{slug}",
+                    engine=eng,
+                    libref="",
+                    object_name=raw_p,
+                    connection_hint=ext_ref.file_format,
+                    evidence_line=ext_ref.line_number,
+                )
+            )
+
+        return refs
 
     @staticmethod
     def _extract_includes(text: str) -> list[str]:

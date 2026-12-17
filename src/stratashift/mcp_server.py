@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from stratashift import __version__
+from stratashift.governance import ShadowDualRunTracker, TableCutoverRegistry
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
 from stratashift.parity.spark_parity import generate_spark_parity_sql
@@ -117,6 +118,36 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "state_db": {"type": "string", "description": "Path to .stratashift/state.db"},
+            },
+            "required": ["state_db"],
+        },
+    },
+    {
+        "name": "stratashift_root_sources",
+        "description": (
+            "Query Wave -1 External Root Source Catalog from SQLite state DB (Oracle, Teradata, DB2, UNC/Excel, "
+            "acquisition states, Bronze mappings, and Pre-Wave-0 root parity verdicts)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_db": {"type": "string", "description": "Path to .stratashift/state.db"},
+            },
+            "required": ["state_db"],
+        },
+    },
+    {
+        "name": "stratashift_shadow_status",
+        "description": (
+            "Evaluate Shadow Dual-Run burn-in streaks, month-end passes, circuit-breaker rollbacks, "
+            "and cutover readiness verdicts across tracked legacy tables."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_db": {"type": "string", "description": "Path to .stratashift/state.db"},
+                "required_consecutive_passes": {"type": "integer", "default": 14},
+                "required_month_end_passes": {"type": "integer", "default": 1},
             },
             "required": ["state_db"],
         },
@@ -226,6 +257,26 @@ class StrataShiftMCPServer:
                     }
                     for c in store.list_certificates()
                 ],
+            }
+
+        if name == "stratashift_root_sources":
+            store = StateStore(Path(arguments["state_db"]))
+            roots = store.list_root_sources()
+            return {
+                "count": len(roots),
+                "root_sources": [r.model_dump(mode="json") for r in roots],
+            }
+
+        if name == "stratashift_shadow_status":
+            store = StateStore(Path(arguments["state_db"]))
+            tracker = ShadowDualRunTracker(store, TableCutoverRegistry(store))
+            verdicts = tracker.evaluate_all(
+                required_consecutive_passes=int(arguments.get("required_consecutive_passes", 14)),
+                required_month_end_passes=int(arguments.get("required_month_end_passes", 1)),
+            )
+            return {
+                "count": len(verdicts),
+                "verdicts": [v.model_dump(mode="json") for v in verdicts],
             }
 
         raise ValueError(f"Unknown MCP tool: {name}")

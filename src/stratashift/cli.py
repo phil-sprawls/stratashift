@@ -17,6 +17,8 @@ from stratashift.agents.neon_orchestrator import NeonOrchestrator
 from stratashift.config import MigrationConfig, ParityConfig, load_local_env
 from stratashift.governance import (
     LineageActionEngine,
+    RootSourceCatalog,
+    ShadowDualRunTracker,
     TableCutoverRegistry,
     export_actions_ado_csv,
     export_actions_csv,
@@ -25,9 +27,16 @@ from stratashift.governance import (
     export_actions_markdown,
     generate_action_board_html,
     load_ownership_overlay,
+    load_sources_overlay,
     sync_uc_routing_views,
 )
-from stratashift.models import MigrationDisposition, TableCutoverState, UnitStatus
+from stratashift.models import (
+    MigrationDisposition,
+    ParityCertificate,
+    RootAcquisitionState,
+    TableCutoverState,
+    UnitStatus,
+)
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.plugins import DAGWavePlanner, registry
@@ -573,6 +582,7 @@ def registry_routing_views(
 def actions_cmd(
     source_dir: Path = typer.Argument(..., exists=True, help="Legacy SAS directory to evaluate."),
     ownership: Path | None = typer.Option(None, "--ownership", help="Path to ownership.yaml cohort/owner overlay."),
+    sources_yaml: Path | None = typer.Option(None, "--sources-yaml", help="Optional Wave -1 sources.yaml root catalog."),
     state_db: Path | None = typer.Option(None, "--state-db", help="Optional SQLite state DB for live parity/registry context."),
     out_dir: Path = typer.Option(Path("./actions_out"), "--out-dir", "-o"),
     export_format: str = typer.Option("all", "--format", "-f", help="all, csv, jira, ado, github, or markdown."),
@@ -590,7 +600,35 @@ def actions_cmd(
     store = StateStore(state_db) if (state_db and state_db.exists()) else None
     tbl_reg = TableCutoverRegistry(store) if store else None
 
-    engine = LineageActionEngine(ownership=overlay, state=store, table_registry=tbl_reg)
+    root_entries = None
+    if sources_yaml is not None or store is not None:
+        cat_store = store or StateStore(out_dir / ".tmp_sources.db")
+        cohort_resolver = LineageActionEngine(ownership=overlay)
+        unit_cohorts = {
+            u.unit_id: (
+                cohort_resolver.resolve_cohort(u).name,
+                cohort_resolver.resolve_cohort(u).infra_owner or overlay.default_infra_owner,
+            )
+            for u in plan.units
+        }
+        root_cat = RootSourceCatalog(cat_store)
+        if sources_yaml is not None:
+            root_entries = root_cat.seed_from_wave_plan(
+                plan,
+                overlay=load_sources_overlay(sources_yaml),
+                unit_cohorts=unit_cohorts,
+            )
+        elif store is not None:
+            root_entries = store.list_root_sources() or root_cat.seed_from_wave_plan(
+                plan, unit_cohorts=unit_cohorts
+            )
+
+    engine = LineageActionEngine(
+        ownership=overlay,
+        state=store,
+        table_registry=tbl_reg,
+        root_sources=root_entries,
+    )
     items = engine.generate_actions(plan)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -613,6 +651,7 @@ def actions_cmd(
         items,
         out_dir / "lineage_blocker_board.html",
         registry_entries=reg_entries,
+        root_sources=root_entries,
         state=store,
         ownership=overlay,
     )
@@ -626,6 +665,303 @@ def actions_cmd(
             title=f"StrataShift Lineage-Driven Action Engine — {project_name}",
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# v0.4.0 Wave -1 Root Source Catalog (`stratashift sources ...`)
+# ---------------------------------------------------------------------------
+
+sources_app = typer.Typer(
+    help="Wave -1 External Root Source Catalog, acquisition mapping & Pre-Wave-0 parity gate.",
+    no_args_is_help=True,
+)
+app.add_typer(sources_app, name="sources")
+
+
+@sources_app.command("init")
+def sources_init(
+    source_dir: Path = typer.Argument(..., exists=True, help="Legacy SAS directory to scan for external root sources."),
+    sources_yaml: Path | None = typer.Option(None, "--sources-yaml", help="Optional declarative sources.yaml overlay."),
+    ownership: Path | None = typer.Option(None, "--ownership", help="Optional ownership.yaml overlay."),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db"),
+    catalog: str = typer.Option("enterprise_migration", "--catalog"),
+    out_yaml: Path | None = typer.Option(None, "--out-yaml", help="Export discovered starter sources.yaml."),
+) -> None:
+    """Discover all Wave -1 external root sources and seed the Root Source Catalog."""
+    units = registry.get_source("sas").discover(source_dir)
+    plan = DAGWavePlanner().build_plan(
+        project_name=source_dir.name,
+        source_platform="sas",
+        target_platform="databricks",
+        units=units,
+    )
+    overlay_own = load_ownership_overlay(ownership)
+    resolver = LineageActionEngine(ownership=overlay_own)
+    unit_cohorts = {
+        u.unit_id: (
+            resolver.resolve_cohort(u).name,
+            resolver.resolve_cohort(u).infra_owner or overlay_own.default_infra_owner,
+        )
+        for u in plan.units
+    }
+    store = StateStore(state_db)
+    root_cat = RootSourceCatalog(store, catalog=catalog)
+    entries = root_cat.seed_from_wave_plan(
+        plan,
+        overlay=load_sources_overlay(sources_yaml),
+        unit_cohorts=unit_cohorts,
+    )
+    console.print(
+        f"[green]Seeded {len(entries)} Wave -1 root source(s)[/green] into [bold]{state_db}[/bold]."
+    )
+    if out_yaml:
+        root_cat.export_yaml(out_yaml)
+        console.print(f"[green]Exported starter sources.yaml ->[/green] {out_yaml}")
+
+
+@sources_app.command("status")
+def sources_status(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+) -> None:
+    """Display Wave -1 external root source acquisition states and Pre-Wave-0 parity verdicts."""
+    store = StateStore(state_db)
+    entries = store.list_root_sources()
+    table = Table(title="Wave -1 External Root Source Catalog", header_style="bold cyan")
+    table.add_column("Source ID")
+    table.add_column("Engine")
+    table.add_column("Acquisition State")
+    table.add_column("Databricks Bronze / Bridge")
+    table.add_column("Root Parity")
+    table.add_column("Consumers", justify="right")
+
+    state_colors = {
+        RootAcquisitionState.ALREADY_IN_DATABRICKS: "green",
+        RootAcquisitionState.BRIDGE_VIA_SAS_HYDRATED: "yellow",
+        RootAcquisitionState.NEEDS_ACQUISITION: "red",
+        RootAcquisitionState.UNMAPPED: "magenta",
+    }
+    for e in entries:
+        col = state_colors.get(e.acquisition_state, "white")
+        parity_str = (
+            "[green]PASS[/green]"
+            if e.root_parity_passed is True
+            else ("[red]FAIL[/red]" if e.root_parity_passed is False else "—")
+        )
+        table.add_row(
+            e.source_id,
+            e.engine.value,
+            f"[{col}]{e.acquisition_state.value}[/{col}]",
+            e.databricks_bronze_table or e.sas_hydrated_table or "—",
+            parity_str,
+            str(len(e.consumer_unit_ids)),
+        )
+    console.print(table)
+
+
+@sources_app.command("verify")
+def sources_verify(
+    source_id: str = typer.Argument(..., help="Root source ID from `stratashift sources status`."),
+    sas_file: Path | None = typer.Option(None, "--sas-file", help="Local SAS extract file for DuckDB root parity."),
+    bronze_file: Path | None = typer.Option(None, "--bronze-file", help="Local Databricks Bronze extract file."),
+    uc: bool = typer.Option(False, "--uc", help="Execute zero-egress Unity Catalog root parity inside Databricks."),
+    key_cols: str = typer.Option("", "--key-cols", "-k", help="Comma-separated primary key columns."),
+    compare_cols: str = typer.Option("", "--compare-cols", help="Comma-separated compare columns (required for --uc)."),
+    numeric_cols: str = typer.Option("", "--numeric-cols", help="Comma-separated numeric columns (for --uc)."),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+) -> None:
+    """Run Pre-Wave-0 Root Parity Gate between legacy SAS source and Databricks Bronze."""
+    store = StateStore(state_db)
+    cat = RootSourceCatalog(store)
+    keys = [c.strip() for c in key_cols.split(",") if c.strip()]
+
+    if uc:
+        comp = [c.strip() for c in compare_cols.split(",") if c.strip()]
+        nums = [c.strip() for c in numeric_cols.split(",") if c.strip()]
+        if not keys or not comp:
+            console.print("[red]--uc requires --key-cols and --compare-cols.[/red]")
+            raise typer.Exit(code=2)
+        entry, cert = cat.verify_root_source_uc(
+            source_id=source_id,
+            key_columns=keys,
+            compare_columns=comp,
+            numeric_columns=nums or None,
+        )
+    else:
+        if sas_file is None or bronze_file is None:
+            console.print("[red]Provide --sas-file and --bronze-file (or pass --uc).[/red]")
+            raise typer.Exit(code=2)
+        entry, cert = cat.verify_root_source_local(
+            source_id=source_id,
+            sas_extract_path=sas_file,
+            databricks_bronze_path=bronze_file,
+            key_columns=keys or None,
+        )
+
+    badge = "[bold green]PASS[/bold green]" if cert.passed else "[bold red]FAIL[/bold red]"
+    console.print(
+        f"Wave -1 Root Parity `{entry.source_id}`: {badge} "
+        f"(score={cert.overall_score * 100:.2f}%, cert={cert.certificate_id})"
+    )
+    if not cert.passed:
+        raise typer.Exit(code=1)
+
+
+@sources_app.command("gate")
+def sources_gate(
+    source_dir: Path = typer.Argument(..., exists=True),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    strict: bool = typer.Option(False, "--strict", help="Exit non-zero if any unit has unmapped/unacquired/drifting root sources."),
+) -> None:
+    """Evaluate Wave -1 Root Source readiness gates across all discovered units."""
+    units = registry.get_source("sas").discover(source_dir)
+    cat = RootSourceCatalog(StateStore(state_db))
+    any_blocked = False
+    for u in units:
+        rep = cat.check_wave_minus_1_gate(u, strict=strict)
+        if not rep.resolutions:
+            continue
+        badge = "[green]PASS[/green]" if rep.passed else "[red]BLOCKED[/red]"
+        console.print(f"{badge} `{u.unit_id}` — {len(rep.resolutions)} external root source(s)")
+        for r in rep.resolutions:
+            console.print(f"    - {r.source_id} ({r.engine.value}): {r.decision} ({r.reason})")
+        if not rep.passed:
+            any_blocked = True
+    if any_blocked:
+        raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------------------
+# v0.4.0 Shadow Dual-Run Burn-In & Circuit-Breaker (`stratashift shadow ...`)
+# ---------------------------------------------------------------------------
+
+shadow_app = typer.Typer(
+    help="Shadow Dual-Run burn-in tracker, cutover readiness gates & Autonomic Parity Circuit-Breaker.",
+    no_args_is_help=True,
+)
+app.add_typer(shadow_app, name="shadow")
+
+
+@shadow_app.command("record")
+def shadow_record(
+    legacy_name: str = typer.Argument(..., help="Legacy table name, e.g. 'gold.executive_risk_summary'."),
+    business_date: str = typer.Option(..., "--business-date", "-d", help="ISO business date, e.g. 2026-12-31."),
+    month_end: bool = typer.Option(False, "--month-end", help="Mark this business date as a month-end close cycle."),
+    legacy_file: Path | None = typer.Option(None, "--legacy", help="Legacy SAS output file to compare locally."),
+    target_file: Path | None = typer.Option(None, "--target", help="Databricks output file to compare locally."),
+    cert_json: Path | None = typer.Option(None, "--cert-json", help="Path to an existing ParityCertificate JSON (e.g. from verify-uc)."),
+    key_cols: str = typer.Option("", "--key-cols", "-k", help="Comma-separated primary key columns (local compare)."),
+    waivers_path: Path | None = typer.Option(None, "--waivers", help="Optional parity_waivers.yaml."),
+    auto_circuit_breaker: bool = typer.Option(True, "--circuit-breaker/--no-circuit-breaker", help="Auto-revert CUTOVER_ACTIVE/PARITY_CERTIFIED tables on drift."),
+    execute_rollback: bool = typer.Option(False, "--execute-rollback", help="Execute live Unity Catalog Routing View rollback on drift."),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db"),
+) -> None:
+    """Record a shadow dual-run cycle and fire the Autonomic Circuit-Breaker if drift occurs."""
+    store = StateStore(state_db)
+    reg = TableCutoverRegistry(store)
+    tracker = ShadowDualRunTracker(store, reg)
+
+    if cert_json is not None:
+        cert = ParityCertificate.model_validate_json(cert_json.read_text(encoding="utf-8"))
+    elif legacy_file is not None and target_file is not None:
+        keys = [c.strip() for c in key_cols.split(",") if c.strip()] or None
+        cert = ParityEngine().compare_files(
+            unit_id=f"shadow_{business_date}",
+            dataset_name=legacy_name.split(".")[-1],
+            legacy_path=legacy_file,
+            target_path=target_file,
+            key_columns=keys,
+            waivers=load_parity_waivers(waivers_path),
+        )
+    else:
+        console.print("[red]Provide either --cert-json OR both --legacy and --target files.[/red]")
+        raise typer.Exit(code=2)
+
+    rec = tracker.record_shadow_run(
+        legacy_name=legacy_name,
+        certificate=cert,
+        business_date=business_date,
+        is_month_end=month_end,
+        auto_circuit_breaker=auto_circuit_breaker,
+        execute_uc_rollback=execute_rollback,
+    )
+    badge = "[bold green]PASS[/bold green]" if rec.passed else "[bold red]DRIFT[/bold red]"
+    console.print(
+        f"Shadow run `{rec.legacy_name}` ({rec.business_date}{', MONTH-END' if rec.is_month_end else ''}): "
+        f"{badge} score={rec.overall_score * 100:.2f}%"
+    )
+    if rec.circuit_breaker_triggered:
+        console.print(
+            "[bold red]AUTONOMIC CIRCUIT-BREAKER TRIGGERED:[/bold red] "
+            f"reverted `{rec.legacy_name}` -> migrated_shadow (sas_hydrated)."
+        )
+    if not rec.passed:
+        raise typer.Exit(code=1)
+
+
+@shadow_app.command("status")
+def shadow_status(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    required_streak: int = typer.Option(14, "--required-streak", help="Consecutive passing business dates required."),
+    required_month_ends: int = typer.Option(1, "--required-month-ends", help="Passing month-end closes required in streak."),
+) -> None:
+    """Display shadow burn-in streaks, month-end passes, and cutover readiness verdicts."""
+    store = StateStore(state_db)
+    tracker = ShadowDualRunTracker(store, TableCutoverRegistry(store))
+    verdicts = tracker.evaluate_all(
+        required_consecutive_passes=required_streak,
+        required_month_end_passes=required_month_ends,
+    )
+    table = Table(title="Shadow Dual-Run Burn-In & Cutover Readiness", header_style="bold cyan")
+    table.add_column("Legacy Table")
+    table.add_column("State")
+    table.add_column("Streak", justify="right")
+    table.add_column("Month-Ends", justify="right")
+    table.add_column("CB Rollbacks", justify="right")
+    table.add_column("Verdict")
+
+    for v in verdicts:
+        badge = "[bold green]READY[/bold green]" if v.ready_for_cutover else "[yellow]HOLD[/yellow]"
+        table.add_row(
+            v.legacy_name,
+            v.current_table_state.value,
+            f"{v.consecutive_passes}/{v.required_consecutive_passes}",
+            f"{v.month_end_passes}/{v.required_month_end_passes}",
+            str(v.circuit_breaker_events),
+            f"{badge} — {v.summary}",
+        )
+    console.print(table)
+
+
+@shadow_app.command("promote")
+def shadow_promote(
+    legacy_name: str = typer.Argument(..., help="Legacy table to cut over once burn-in streak passes."),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    required_streak: int = typer.Option(14, "--required-streak"),
+    required_month_ends: int = typer.Option(1, "--required-month-ends"),
+    execute_flip: bool = typer.Option(False, "--execute-flip", help="Flip live Unity Catalog Routing View immediately."),
+    notes: str = typer.Option("", "--notes"),
+) -> None:
+    """Promote a table to CUTOVER_ACTIVE ONLY if it meets shadow burn-in requirements."""
+    store = StateStore(state_db)
+    tracker = ShadowDualRunTracker(store, TableCutoverRegistry(store))
+    try:
+        promoted, verdict, uc_res = tracker.promote_if_ready(
+            legacy_name,
+            required_consecutive_passes=required_streak,
+            required_month_end_passes=required_month_ends,
+            notes=notes,
+            execute_uc_flip=execute_flip,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[bold green]CUTOVER ACTIVE:[/bold green] `{promoted.legacy_name}` "
+        f"({verdict.consecutive_passes} consecutive passes, {verdict.month_end_passes} month-end close(s))."
+    )
+    if uc_res:
+        console.print(f"Synced {uc_res['views_synced']} UC routing view(s) on `{uc_res['warehouse_id']}`.")
 
 
 if __name__ == "__main__":

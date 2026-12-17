@@ -26,6 +26,8 @@ from stratashift.models import (
     ActionPriority,
     MigrationDisposition,
     MigrationUnit,
+    RootAcquisitionState,
+    RootSourceEntry,
     TableRegistryEntry,
     UnitStatus,
     WavePlan,
@@ -110,11 +112,13 @@ class LineageActionEngine:
         ownership: OwnershipOverlay | None = None,
         state: StateStore | None = None,
         table_registry: TableCutoverRegistry | None = None,
+        root_sources: list[RootSourceEntry] | None = None,
         critical_fanout_threshold: int = 1,
     ) -> None:
         self.ownership = ownership or OwnershipOverlay()
         self.state = state
         self.table_registry = table_registry
+        self.root_sources = root_sources
         self.critical_fanout_threshold = critical_fanout_threshold
 
     def resolve_cohort(self, unit: MigrationUnit) -> CohortOwnership:
@@ -333,6 +337,92 @@ class LineageActionEngine:
                     )
                 )
 
+        # Rule 6 & 7: Wave -1 External Root Source Acquisition & Pre-Wave-0 Parity Drift
+        effective_roots = (
+            self.root_sources
+            if self.root_sources is not None
+            else (self.state.list_root_sources() if self.state is not None else [])
+        )
+        for root in effective_roots:
+            impacted_set: set[str] = set(root.consumer_unit_ids)
+            for cid in root.consumer_unit_ids:
+                impacted_set.update(downstream_map.get(cid, []))
+            impacted = sorted(impacted_set)
+            blast = len(impacted)
+            anchor_unit = root.consumer_unit_ids[0] if root.consumer_unit_ids else root.source_id
+
+            if root.acquisition_state in (
+                RootAcquisitionState.NEEDS_ACQUISITION,
+                RootAcquisitionState.UNMAPPED,
+            ):
+                prio = ActionPriority.CRITICAL if blast >= 2 else ActionPriority.HIGH
+                actions.append(
+                    ActionItem(
+                        action_id=_deterministic_action_id("ROOT_SOURCE_ACQUISITION", root.source_id),
+                        rule_id="ROOT_SOURCE_ACQUISITION",
+                        priority=prio,
+                        owner_role="Infra",
+                        assignee=root.owner or self.ownership.default_infra_owner,
+                        cohort=root.cohort or self.ownership.default_cohort,
+                        unit_id=anchor_unit,
+                        wave_index=-1,
+                        title=(
+                            f"[Wave -1] Acquire/map external {root.engine.value.upper()} root source "
+                            f"`{root.legacy_ref}` ({root.acquisition_state.value})"
+                        ),
+                        description=(
+                            f"External root source `{root.source_id}` ({root.engine.value}) feeds "
+                            f"{len(root.consumer_unit_ids)} Wave 0 unit(s) and impacts {blast} total "
+                            f"downstream unit(s). Map to an existing Databricks Bronze table in "
+                            f"`sources.yaml` or provision ingestion ({root.connector_type or 'Lakeflow Connect / ADF / UC Volume'})."
+                        ),
+                        blocking_downstream_count=blast,
+                        downstream_units=impacted,
+                        related_paths=[root.legacy_ref],
+                        labels=[
+                            "stratashift",
+                            "wave-minus-1",
+                            "root-source",
+                            f"engine:{root.engine.value}",
+                            f"cohort:{root.cohort or self.ownership.default_cohort}",
+                        ],
+                    )
+                )
+            elif (
+                root.acquisition_state == RootAcquisitionState.ALREADY_IN_DATABRICKS
+                and root.root_parity_passed is False
+            ):
+                actions.append(
+                    ActionItem(
+                        action_id=_deterministic_action_id("ROOT_SOURCE_PARITY_DRIFT", root.source_id),
+                        rule_id="ROOT_SOURCE_PARITY_DRIFT",
+                        priority=ActionPriority.CRITICAL,
+                        owner_role="Data Engineering",
+                        assignee=root.owner or self.ownership.default_tech_owner,
+                        cohort=root.cohort or self.ownership.default_cohort,
+                        unit_id=anchor_unit,
+                        wave_index=-1,
+                        title=(
+                            f"[Wave -1] Resolve Pre-Wave-0 root source parity drift on `{root.legacy_ref}`"
+                        ),
+                        description=(
+                            f"Pre-Wave-0 parity check ({root.root_parity_certificate_id}) FAILED between "
+                            f"SAS source `{root.sas_hydrated_table}` and Databricks Bronze "
+                            f"`{root.databricks_bronze_table}`. Fix ingestion timezone/CDC/type drift "
+                            f"before converting {blast} downstream unit(s)."
+                        ),
+                        blocking_downstream_count=blast,
+                        downstream_units=impacted,
+                        related_paths=[root.databricks_bronze_table or root.legacy_ref],
+                        labels=[
+                            "stratashift",
+                            "wave-minus-1",
+                            "root-parity-drift",
+                            f"cohort:{root.cohort or self.ownership.default_cohort}",
+                        ],
+                    )
+                )
+
         prio_rank = {
             ActionPriority.CRITICAL: 0,
             ActionPriority.HIGH: 1,
@@ -506,6 +596,7 @@ def build_lineage_graph_data(
     actions: list[ActionItem],
     *,
     registry_entries: list[TableRegistryEntry] | None = None,
+    root_sources: list[RootSourceEntry] | None = None,
     state: StateStore | None = None,
     ownership: OwnershipOverlay | None = None,
 ) -> dict[str, Any]:
@@ -651,9 +742,40 @@ def build_lineage_graph_data(
     for entry in registry_entries or []:
         _ensure_table_node(entry.legacy_name)
 
+    # 3. Add Wave -1 External Root Source nodes + root_source -> script edges
+    effective_roots = (
+        root_sources
+        if root_sources is not None
+        else (state.list_root_sources() if state is not None else [])
+    )
+    for root in effective_roots:
+        rid = f"root:{root.source_id}"
+        nodes[rid] = {
+            "id": rid,
+            "kind": "root_source",
+            "label": root.legacy_ref or root.source_id,
+            "subtitle": f"{root.engine.value.upper()} -> {root.databricks_bronze_table or root.sas_hydrated_table or 'unmapped'}",
+            "status": root.acquisition_state.value,
+            "engine": root.engine.value,
+            "cohort": root.cohort,
+            "owner": root.owner,
+            "active_source": root.databricks_bronze_table or root.sas_hydrated_table,
+            "databricks_bronze_table": root.databricks_bronze_table,
+            "sas_hydrated_table": root.sas_hydrated_table,
+            "root_parity_passed": root.root_parity_passed,
+            "last_certificate_id": root.root_parity_certificate_id or "",
+            "wave": -1,
+            "actions": [],
+        }
+        for cid in root.consumer_unit_ids:
+            sid = f"script:{cid}"
+            if sid in nodes:
+                _add_edge(rid, sid, "feeds")
+
+    kind_order = {"root_source": 0, "script": 1, "table": 2}
     sorted_nodes = sorted(
         nodes.values(),
-        key=lambda n: (0 if n["kind"] == "script" else 1, n.get("wave") if n.get("wave") is not None else 999, n["label"]),
+        key=lambda n: (kind_order.get(n["kind"], 9), n.get("wave") if n.get("wave") is not None else 999, n["label"]),
     )
     return {"nodes": sorted_nodes, "edges": edges}
 
@@ -664,6 +786,7 @@ def generate_action_board_html(
     destination: Path,
     *,
     registry_entries: list[TableRegistryEntry] | None = None,
+    root_sources: list[RootSourceEntry] | None = None,
     state: StateStore | None = None,
     ownership: OwnershipOverlay | None = None,
 ) -> Path:
@@ -678,9 +801,11 @@ def generate_action_board_html(
         plan,
         actions,
         registry_entries=registry_entries,
+        root_sources=root_sources,
         state=state,
         ownership=ownership,
     )
+    root_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "root_source")
     script_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "script")
     table_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "table")
     # Safe JSON embedding for <script> tag
@@ -843,13 +968,13 @@ def generate_action_board_html(
     <div class="topbar">
       <div>
         <h1>StrataShift Lineage Explorer &amp; Action Control Plane</h1>
-        <div class="subtitle">Project: <strong>{project_name}</strong> &middot; {script_count} Scripts &middot; {table_count} Tables &middot; {len(plan.waves)} Waves &middot; Zero-Server Interactive View</div>
+        <div class="subtitle">Project: <strong>{project_name}</strong> &middot; {root_count} Root Sources &middot; {script_count} Scripts &middot; {table_count} Tables &middot; {len(plan.waves)} Waves &middot; Zero-Server Interactive View</div>
       </div>
       <button class="btn" id="theme-btn">Light Mode</button>
     </div>
 
     <div class="kpis">
-      <div class="card"><div class="card-label">Scripts / Tables</div><div class="card-value">{script_count} / {table_count}</div></div>
+      <div class="card"><div class="card-label">Roots / Scripts / Tables</div><div class="card-value">{root_count} / {script_count} / {table_count}</div></div>
       <div class="card"><div class="card-label">Action Items</div><div class="card-value" id="visible-count">{len(actions)}</div></div>
       <div class="card"><div class="card-label">Critical Blockers</div><div class="card-value" style="color:var(--crit)">{prio_counts[ActionPriority.CRITICAL]}</div></div>
       <div class="card"><div class="card-label">High Priority</div><div class="card-value" style="color:var(--high)">{prio_counts[ActionPriority.HIGH]}</div></div>
@@ -867,7 +992,8 @@ def generate_action_board_html(
         <aside class="lin-sidebar">
           <input class="lin-search" id="lin-search" type="text" placeholder="Search script or table name..." />
           <div class="kind-pills" id="lin-kind-pills">
-            <button class="kind-pill active" data-kind="all">All ({script_count + table_count})</button>
+            <button class="kind-pill active" data-kind="all">All ({root_count + script_count + table_count})</button>
+            <button class="kind-pill" data-kind="root_source">Root Sources ({root_count})</button>
             <button class="kind-pill" data-kind="script">Scripts ({script_count})</button>
             <button class="kind-pill" data-kind="table">Tables ({table_count})</button>
             <button class="kind-pill" data-kind="attention">Needs Attention</button>
@@ -997,15 +1123,16 @@ def generate_action_board_html(
       }}
 
       function statusColor(st) {{
-        if (['parity_verified','cutover_active'].includes(st)) return '#34d399';
+        if (['parity_verified','cutover_active','already_in_databricks'].includes(st)) return '#34d399';
         if (['parity_certified'].includes(st)) return '#38bdf8';
-        if (['failed'].includes(st)) return '#fb7185';
-        if (['migrated_shadow','repairing'].includes(st)) return '#fbbf24';
+        if (['failed','needs_acquisition'].includes(st)) return '#fb7185';
+        if (['migrated_shadow','repairing','bridge_via_sas_hydrated','unmapped'].includes(st)) return '#fbbf24';
         return '#94a3b8';
       }}
 
       function needsAttention(n) {{
-        if (['failed','migrated_shadow','repairing'].includes(n.status)) return true;
+        if (['failed','migrated_shadow','repairing','needs_acquisition','unmapped'].includes(n.status)) return true;
+        if (n.kind === 'root_source' && n.root_parity_passed === false) return true;
         if (n.kind === 'script' && (n.actions || []).length > 0) return true;
         if (n.kind === 'script' && ['tier_b_reengineer','tier_c_replace'].includes(n.disposition)) return true;
         return false;
@@ -1036,6 +1163,7 @@ def generate_action_board_html(
         const listEl = document.getElementById('lin-node-list');
         const q = searchQuery.trim().toLowerCase();
         const filtered = LINEAGE_DATA.nodes.filter(n => {{
+          if (kindFilter === 'root_source' && n.kind !== 'root_source') return false;
           if (kindFilter === 'script' && n.kind !== 'script') return false;
           if (kindFilter === 'table' && n.kind !== 'table') return false;
           if (kindFilter === 'attention' && !needsAttention(n)) return false;
@@ -1133,7 +1261,7 @@ def generate_action_board_html(
             boxesSvg += `
               <g class="svg-node" data-id="${{esc(n.id)}}" style="cursor:pointer;">
                 <rect x="${{x}}" y="${{y}}" width="${{boxW}}" height="${{boxH}}" rx="10" fill="#131c33" stroke="${{stroke}}" stroke-width="${{sw}}" />
-                <text x="${{x + 10}}" y="${{y + 20}}" fill="${{n.kind === 'script' ? '#a78bfa' : '#2dd4bf'}}" font-size="9.5" font-weight="800">${{n.kind.toUpperCase()}} &middot; ${{esc(n.status).toUpperCase()}}</text>
+                <text x="${{x + 10}}" y="${{y + 20}}" fill="${{n.kind === 'root_source' ? '#f59e0b' : (n.kind === 'script' ? '#a78bfa' : '#2dd4bf')}}" font-size="9.5" font-weight="800">${{n.kind.replace('_',' ').toUpperCase()}} &middot; ${{esc(n.status).toUpperCase()}}</text>
                 <text x="${{x + 10}}" y="${{y + 39}}" fill="#eef2ff" font-size="12" font-weight="700">${{esc(shortLbl)}}</text>
               </g>
             `;

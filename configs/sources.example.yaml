@@ -1,0 +1,48 @@
+# StrataShift Wave -1 Root Source Catalog (`sources.yaml`)
+#
+# Maps external non-SAS root sources discovered in Wave 0 SAS scripts (Oracle,
+# Teradata, DB2, ODBC, mainframe INFILE drops, SMB/UNC Excel workbooks, or
+# cross-domain read-only SAS libraries) to their Databricks acquisition state.
+#
+# Acquisition states:
+#   - already_in_databricks   : Root table already exists in Unity Catalog Bronze/Volume
+#   - needs_acquisition       : Requires new connector (Lakeflow Connect / ADF / UC Volume sync)
+#   - bridge_via_sas_hydrated : Temporarily bridge Wave 0 through sas_hydrated.* until connector lands
+#   - unmapped                : Discovered statically, awaiting architect classification
+
+default_bronze_catalog: enterprise_migration
+default_bronze_schema: bronze_raw
+default_sas_hydrated_schema: sas_hydrated
+
+sources:
+  - source_id: oracle:ora.claims_hdr
+    engine: oracle
+    legacy_ref: ora.claims_hdr
+    acquisition_state: already_in_databricks
+    databricks_bronze_table: enterprise_migration.bronze_erp.claims_hdr
+    sas_hydrated_table: enterprise_migration.sas_hydrated.claims_hdr
+    adapter_sql: "WHERE _fivetran_deleted = false"
+    connector_type: lakeflow_connect
+    owner: "@platform-ingestion-lead"
+    cohort: claims-core
+    notes: "Already ingested hourly into UC Bronze; run Pre-Wave-0 parity check before Wave 0."
+
+  - source_id: teradata:td.member_eligibility
+    engine: teradata
+    legacy_ref: td.member_eligibility
+    acquisition_state: needs_acquisition
+    databricks_bronze_table: enterprise_migration.bronze_edw.member_eligibility
+    connector_type: adf_self_hosted_ir
+    owner: "@edw-infra-lead"
+    cohort: member-analytics
+    notes: "No Databricks connector provisioned yet; blocks Wave 0 eligibility scripts."
+
+  - source_id: file_unc:rebate_rates_xlsx
+    engine: file_unc
+    legacy_ref: "\\\\corp-nas\\finance\\rebate_rates.xlsx"
+    acquisition_state: bridge_via_sas_hydrated
+    sas_hydrated_table: enterprise_migration.sas_hydrated.rebate_rates
+    connector_type: sharepoint_uc_volume_sync
+    owner: "@finance-ops-infra"
+    cohort: finance-rebates
+    notes: "Temporarily bridged via sas_hydrated while SharePoint -> UC Volume sync is provisioned."

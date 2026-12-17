@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>StrataShift — Enterprise SAS Estate Migration Blueprint</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --bg-elev: #111a2e;
+    --bg-card: #152038;
+    --border: #233354;
+    --text: #e6edf7;
+    --muted: #93a6c8;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --purple: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: radial-gradient(1200px 600px at 15% -10%, #162647 0%, var(--bg) 55%);
+    color: var(--text);
+    line-height: 1.55;
+  }
+  .wrap { max-width: 1220px; margin: 0 auto; padding: 36px 24px 80px; }
+
+  /* Hero */
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--accent); background: rgba(56,189,248,0.12);
+    border: 1px solid rgba(56,189,248,0.3); padding: 5px 12px; border-radius: 999px;
+  }
+  h1 {
+    font-size: clamp(28px, 4vw, 44px); line-height: 1.12; margin: 16px 0 12px;
+    letter-spacing: -0.025em;
+  }
+  .subtitle { color: var(--muted); font-size: 17px; max-width: 820px; margin: 0 0 28px; }
+
+  .hero-kpis {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 14px; margin-bottom: 36px;
+  }
+  .kpi {
+    background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
+    border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px;
+  }
+  .kpi-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .kpi-val { font-size: 28px; font-weight: 800; margin: 6px 0 4px; letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 13px; color: var(--muted); }
+  .c-green { color: var(--green); }
+  .c-blue { color: var(--accent); }
+  .c-purple { color: var(--purple); }
+  .c-amber { color: var(--amber); }
+  .c-rose { color: var(--rose); }
+
+  /* Section headings */
+  .section { margin-top: 44px; }
+  .section-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+    gap: 12px; margin-bottom: 18px;
+  }
+  h2 { font-size: 23px; margin: 0; letter-spacing: -0.015em; }
+  .section-note { font-size: 14px; color: var(--muted); }
+
+  /* Simulator card */
+  .sim-card {
+    background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 16px; padding: 24px;
+  }
+  .sim-controls {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 18px; padding-bottom: 20px; border-bottom: 1px solid var(--border);
+  }
+  .slider-group { flex: 1 1 340px; }
+  .slider-label {
+    display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px;
+  }
+  .slider-label strong { font-size: 22px; color: var(--accent); }
+  input[type="range"] {
+    width: 100%; accent-color: var(--accent); cursor: pointer; height: 6px;
+  }
+  .preset-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .preset-btn {
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
+    padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: all 0.15s;
+  }
+  .preset-btn:hover, .preset-btn.active {
+    border-color: var(--accent); background: rgba(56,189,248,0.14); color: var(--accent);
+  }
+
+  /* Composition stacked bar */
+  .stack-bar {
+    display: flex; height: 34px; border-radius: 10px; overflow: hidden;
+    margin: 20px 0 12px; border: 1px solid var(--border);
+  }
+  .seg {
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; color: #06101e; white-space: nowrap; overflow: hidden;
+    transition: width 0.25s ease;
+  }
+  .seg-dead { background: #64748b; color: #f8fafc; }
+  .seg-tiera { background: var(--green); }
+  .seg-tierb { background: var(--amber); }
+  .seg-tierc { background: var(--rose); color: #fff; }
+
+  .legend {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px; margin-top: 14px;
+  }
+  .leg-item {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  }
+  .leg-top { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .leg-meta { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+  .sim-outcomes {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 14px; margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--border);
+  }
+  .outcome-box {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+  }
+  .outcome-box h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .outcome-big { font-size: 24px; font-weight: 800; }
+  .outcome-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+  /* Phase navigator */
+  .phase-tabs {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: 10px; margin-bottom: 18px;
+  }
+  .phase-tab {
+    text-align: left; background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px; color: var(--text); cursor: pointer;
+    transition: all 0.15s;
+  }
+  .phase-tab:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .phase-tab.active {
+    background: linear-gradient(180deg, rgba(56,189,248,0.16), rgba(129,140,248,0.08));
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(56,189,248,0.35);
+  }
+  .pt-num { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; color: var(--accent); }
+  .pt-title { font-size: 14px; font-weight: 700; margin: 4px 0 8px; }
+  .pt-bars { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+  .mini-track { flex: 1; height: 6px; background: #0c1425; border-radius: 99px; overflow: hidden; }
+  .mini-fill { height: 100%; background: var(--green); border-radius: 99px; }
+
+  .phase-detail {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px; padding: 26px;
+  }
+  .pd-header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
+    gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
+  }
+  .pd-title { font-size: 22px; font-weight: 800; margin: 4px 0 6px; }
+  .pd-window { font-size: 13px; color: var(--accent); font-weight: 700; }
+  .pd-gauges { display: flex; gap: 14px; flex-wrap: wrap; }
+  .gauge {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px 16px; min-width: 148px; text-align: center;
+  }
+  .gauge-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .gauge-val { font-size: 24px; font-weight: 800; margin-top: 2px; }
+
+  .pd-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 16px; margin-top: 20px;
+  }
+  .pd-col {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+  }
+  .pd-col h3 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.07em; }
+  .pd-col ul { margin: 0; padding-left: 18px; color: #cdd9ee; font-size: 14px; }
+  .pd-col li { margin-bottom: 7px; }
+  .ambitious-box {
+    margin-top: 18px; padding: 18px 20px; border-radius: 12px;
+    background: linear-gradient(90deg, rgba(192,132,252,0.14), rgba(56,189,248,0.10));
+    border: 1px solid rgba(192,132,252,0.38);
+  }
+  .ambitious-tag {
+    font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em;
+    color: var(--purple); margin-bottom: 6px;
+  }
+  .ambitious-box p { margin: 0; font-size: 14.5px; color: #f1f5fb; }
+
+  /* Coverage matrix table */
+  .table-wrap {
+    overflow-x: auto; background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 14px 16px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th {
+    font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted);
+    background: rgba(255,255,255,0.02);
+  }
+  tr:last-child td { border-bottom: none; }
+  .bar-cell { min-width: 140px; }
+  .dual-bar { display: flex; flex-direction: column; gap: 5px; }
+  .bar-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .bar-bg { flex: 1; height: 7px; background: #0a1020; border-radius: 99px; overflow: hidden; }
+  .bar-v03 { height: 100%; background: var(--accent); border-radius: 99px; }
+  .bar-v10 { height: 100%; background: var(--green); border-radius: 99px; }
+
+  /* Moonshot cards */
+  .moon-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 16px;
+  }
+  .moon-card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+    padding: 20px; position: relative; overflow: hidden;
+  }
+  .moon-card::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: linear-gradient(90deg, var(--purple), var(--accent));
+  }
+  .moon-num { font-size: 12px; font-weight: 800; color: var(--purple); letter-spacing: 0.08em; text-transform: uppercase; }
+  .moon-card h3 { margin: 6px 0 8px; font-size: 17px; }
+  .moon-card p { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+  .moon-impact {
+    display: inline-block; font-size: 12px; font-weight: 700;
+    color: var(--green); background: rgba(52,211,153,0.12);
+    border: 1px solid rgba(52,211,153,0.3); padding: 4px 10px; border-radius: 999px;
+  }
+
+  .footer {
+    margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border);
+    font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="eyebrow">StrataShift Enterprise Transformation Blueprint</span>
+  <h1>Migrating a Large Enterprise SAS Estate to Databricks</h1>
+  <p class="subtitle">
+    An honest, ambitious operating model for moving thousands of interdependent SAS programs into Unity Catalog—separating what StrataShift automates <strong>today (v0.3)</strong>, what <strong>v1.0 breakthroughs</strong> unlock next, and the irreducibly human ~15–20% that stays with business &amp; risk leaders.
+  </p>
+
+  <div class="hero-kpis">
+    <div class="kpi">
+      <div class="kpi-label">Coverage Today (v0.3)</div>
+      <div class="kpi-val c-blue">55–65%</div>
+      <div class="kpi-sub">80–90% of Tier A ETL, parity &amp; mixed-estate routing</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Coverage Target (v1.0)</div>
+      <div class="kpi-val c-green">80–85%</div>
+      <div class="kpi-sub">Adds pruning, MPRINT capture, rule distillation &amp; Tier C stats</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Dead Code Pruned Day 1</div>
+      <div class="kpi-val c-amber">20–30%</div>
+      <div class="kpi-sub">Retired instead of translated—zero migration cost</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Irreducible Human Scope</div>
+      <div class="kpi-val c-purple">15–20%</div>
+      <div class="kpi-sub">Cutover sign-off, regulatory risk, UX redesign, vendor decommissioning</div>
+    </div>
+  </div>
+
+  <!-- Interactive Estate Simulator -->
+  <div class="section">
+    <div class="section-head">
+      <h2>1. Interactive Enterprise Estate Simulator</h2>
+      <span class="section-note">Slide to model a mid-market, Fortune 500, or global mega-bank SAS estate</span>
+    </div>
+    <div class="sim-card">
+      <div class="sim-controls">
+        <div class="slider-group">
+          <div class="slider-label">
+            <span>Total SAS Programs in Estate</span>
+            <strong id="estateCountLabel">5,000 programs</strong>
+          </div>
+          <input id="estateSlider" type="range" min="500" max="15000" step="500" value="5000" />
+        </div>
+        <div class="preset-btns">
+          <button class="preset-btn" data-val="1000">1,000 (Regional)</button>
+          <button class="preset-btn active" data-val="5000">5,000 (Fortune 500)</button>
+          <button class="preset-btn" data-val="10000">10,000 (Global Bank)</button>
+          <button class="preset-btn" data-val="15000">15,000 (Mega-Insurer)</button>
+        </div>
+      </div>
+
+      <div class="stack-bar" id="stackBar">
+        <div class="seg seg-dead" style="width:25%">25% Dead/Retired</div>
+        <div class="seg seg-tiera" style="width:48%">48% Tier A Core ETL</div>
+        <div class="seg seg-tierb" style="width:15%">15% Tier B Dynamic/I/O</div>
+        <div class="seg seg-tierc" style="width:12%">12% Tier C Stat/ODS</div>
+      </div>
+
+      <div class="legend" id="simLegend"></div>
+      <div class="sim-outcomes" id="simOutcomes"></div>
+    </div>
+  </div>
+
+  <!-- 7 Phases Interactive Explorer -->
+  <div class="section">
+    <div class="section-head">
+      <h2>2. Seven-Phase Enterprise Execution Playbook (Wave -1 through Decommissioning)</h2>
+      <span class="section-note">Click any phase to inspect StrataShift coverage today vs. v1.0 and the divergent breakthrough</span>
+    </div>
+    <div class="phase-tabs" id="phaseTabs"></div>
+    <div class="phase-detail" id="phaseDetail"></div>
+  </div>
+
+  <!-- Honest Coverage Matrix -->
+  <div class="section">
+    <div class="section-head">
+      <h2>3. Honest Coverage Breakdown by Enterprise Capability</h2>
+      <span class="section-note">Blue = proven today (v0.3) &nbsp;|&nbsp; Green = ambitious horizon (v1.0)</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:20%">Enterprise Workstream</th>
+            <th style="width:21%">Automation Coverage</th>
+            <th style="width:31%">What StrataShift Handles</th>
+            <th style="width:28%">What Humans / Enterprise Still Own</th>
+          </tr>
+        </thead>
+        <tbody id="matrixBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 5 Divergent / Moonshot Bets -->
+  <div class="section">
+    <div class="section-head">
+      <h2>4. Five Divergent Bets That Turn StrataShift Into a Category Killer</h2>
+      <span class="section-note">Going beyond "AI code translation" into an autonomous enterprise modernization OS</span>
+    </div>
+    <div class="moon-grid">
+      <div class="moon-card">
+        <div class="moon-num">Bet 01 · Negative Migration</div>
+        <h3>Kill-Before-Convert Forensic Pruner</h3>
+        <p>Join static lineage against 12 months of SAS execution &amp; storage-access logs. Automatically identify the 20–30% dead, duplicate, and orphaned scripts that produce unconsumed tables—retiring them on Day 1 for $0.</p>
+        <span class="moon-impact">Eliminates 20–30% of scope before Wave 0</span>
+      </div>
+      <div class="moon-card">
+        <div class="moon-num">Bet 02 · Runtime De-Obfuscation</div>
+        <h3>MPRINT Dynamic Macro Capture</h3>
+        <p>Instead of asking an LLM to guess what nested <code>CALL EXECUTE</code> / <code>%MACRO</code> spaghetti generates, inject a read-only <code>OPTIONS MPRINT MFILE</code> hook during one normal nightly SAS run to capture the exact expanded SAS code.</p>
+        <span class="moon-impact">Converts 60%+ of Tier B into Tier A</span>
+      </div>
+      <div class="moon-card">
+        <div class="moon-num">Bet 03 · Self-Learning Compiler</div>
+        <h3>Agent-to-Deterministic Rule Distillation</h3>
+        <p>Every time Neon <code>xhigh</code> solves an enterprise-specific SAS idiom or proprietary macro, StrataShift distills the fix into a unit-tested deterministic helper—making Wave 8 run 5x faster and 80% cheaper than Wave 1.</p>
+        <span class="moon-impact">Marginal LLM cost collapses toward $0</span>
+      </div>
+      <div class="moon-card">
+        <div class="moon-num">Bet 04 · Self-Funding Transformation</div>
+        <h3>License-Burn Wave Optimizer</h3>
+        <p>Order migration waves not just topologically, but to empty high-cost SAS modules (SAS/ACCESS, SAS/ETS, SAS Grid nodes) earliest—retiring multi-million-dollar license contracts mid-flight so Phase 3 funds Phase 5.</p>
+        <span class="moon-impact">Unlocks ROI in Month 5, not Year 3</span>
+      </div>
+      <div class="moon-card">
+        <div class="moon-num">Bet 05 · Zero-Fear Production Cutover</div>
+        <h3>Autonomic Parity Circuit-Breaker</h3>
+        <p>Run zero-egress <code>verify-uc</code> continuously during burn-in. If any cutover table drifts beyond tolerance or fails data contracts, StrataShift flips the Unity Catalog Routing View back to <code>sas_hydrated.*</code> in &lt;1 second automatically.</p>
+        <span class="moon-impact">Zero bad executive dashboards, instant rollback</span>
+      </div>
+      <div class="moon-card">
+        <div class="moon-num">Bet 06 · Regulated Assurance</div>
+        <h3>One-Click SR 11-7 / SOX / FDA Dossier</h3>
+        <p>Auto-compile cryptographic SHA-256 Parity Certificates, signed fix-forward waivers, multi-cycle dual-run history, and full table-to-script lineage into regulator-ready evidence packages for Banking, Insurance, and Pharma.</p>
+        <span class="moon-impact">Cuts audit sign-off from months to days</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ranked v1.0 Roadmap Backlog -->
+  <div class="section">
+    <div class="section-head">
+      <h2>5. Ranked v0.4 → v1.0 Feature Roadmap</h2>
+      <div class="preset-btns" id="prioFilters">
+        <button class="preset-btn active" data-prio="ALL">All (10)</button>
+        <button class="preset-btn" data-prio="P0">P0 Must-Have</button>
+        <button class="preset-btn" data-prio="P1">P1 High-Leverage</button>
+        <button class="preset-btn" data-prio="P2">P2 Enterprise Scale</button>
+        <button class="preset-btn" data-prio="P3">P3 Ecosystem</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:6%">Rank</th>
+            <th style="width:9%">Priority</th>
+            <th style="width:9%">Target</th>
+            <th style="width:28%">Feature</th>
+            <th style="width:48%">Why Ranked Here &amp; Enterprise Unlock</th>
+          </tr>
+        </thead>
+        <tbody id="roadmapBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>StrataShift Open Source · Enterprise Migration Blueprint</span>
+    <span>Grounded in proven v0.3 capabilities: Zero-Egress UC Parity, 4-Hop Chained CDISC Proof, Mixed-Estate Routing Views &amp; Lineage Action Engine</span>
+  </div>
+</div>
+
+<script>
+const PHASES = [
+  {
+    id: 0,
+    num: "Phase 0",
+    short: "Forensics & Pruning",
+    title: "Estate Forensics & Zero-Migration Pruning",
+    window: "Weeks 1 – 3",
+    v03: 70,
+    v10: 95,
+    today: [
+      "Static scan of all .sas, .egp (Enterprise Guide), and companion .log files via SASSourcePlugin",
+      "Full cross-script DAG & parallel topological wave scheduling with cycle breaking",
+      "Automatic hazard detection (RETAIN, MERGE, NODUPKEY, missing '.', CALL EXECUTE, UNC/Excel I/O)",
+      "Tier A / B / C disposition classification and standalone HTML Estate Discovery Report"
+    ],
+    human: [
+      "Confirm business-owner sign-off to archive/retire dead scripts",
+      "Connect read-only scheduler logs (Autosys / Control-M / LSF) for runtime frequency data",
+      "Identify regulated compliance scopes (SOX, SR 11-7, GxP / FDA 21 CFR Part 11)"
+    ],
+    breakthrough: "Most SI consultancies profit from translating dead code. A Forensic Pruner cross-referencing static lineage against 12 months of run logs retires 20–30% of the estate on Day 1—often cutting $4M+ before a single line of PySpark is written."
+  },
+  {
+    id: 1,
+    num: "Wave -1",
+    short: "Root Source Acquisition",
+    title: "Root External Source Discovery, Mapping & Pre-Wave-0 Parity",
+    window: "Weeks 2 – 5",
+    v03: 25,
+    v10: 92,
+    today: [
+      "Detects external UNC/Excel paths and scaffolds Unity Catalog Volume ingestion bridges",
+      "Marks unproduced Wave 0 tables as UNREGISTERED in the Table Cutover Registry"
+    ],
+    human: [
+      "Confirm which Oracle/Teradata/DB2/SFTP tables ALREADY exist in Databricks Bronze vs. need new Lakeflow/ADF connectors",
+      "Provision network/DB credentials and ingestion pipelines for net-new root feeds",
+      "Resolve cross-domain read-only SAS library ownership with external VPs"
+    ],
+    breakthrough: "Wave -1 Root Source Catalog (`sources.yaml`): auto-extracts `LIBNAME ORACLE/TERADATA/DB2/ODBC`, `PROC SQL CONNECT TO`, and `INFILE` drops as first-class `RootSourceRef` nodes, opens blast-radius Infra tickets for missing pipelines, and runs a Pre-Wave-0 Root Parity Gate between `sas_hydrated.<root>` and existing Databricks `bronze.<root>`—catching timezone/CDC/type drift BEFORE spending a single LLM token."
+  },
+  {
+    id: 2,
+    num: "Phase 1",
+    short: "Control Plane & Routing",
+    title: "Shared-Ownership Topography & Strangler-Fig Control Plane",
+    window: "Weeks 3 – 6",
+    v03: 85,
+    v10: 95,
+    today: [
+      "Overlay ownership.yaml mapping every cohort to Business, Tech, Infra, and Governance owners + blackout windows",
+      "Seed TableCutoverRegistry and emit zero-rewrite Unity Catalog Routing Views (mig_routing.*)",
+      "Auto-generate blast-radius-ranked Action Items exported to Jira, Azure DevOps, and GitHub Issues",
+      "Interactive Lineage Explorer HTML so any stakeholder can search a script/table and trace blockers"
+    ],
+    human: [
+      "Infra team provisions UC Volumes / Self-Hosted IR / SharePoint sync for on-prem UNC & Excel mounts",
+      "Enterprise data architects finalize Unity Catalog catalog/schema conventions & RBAC groups",
+      "Program leads agree on cohort cutoff dates and business blackout freezes"
+    ],
+    breakthrough: "Eliminates the #1 cause of enterprise stalls (waiting 4 months for Infra to unlock a Windows share). Firing blast-radius-prioritized Infra & Governance tickets in Week 4 clears bottlenecks months before migration waves arrive."
+  },
+  {
+    id: 3,
+    num: "Phase 2",
+    short: "Shadow Twin & MPRINT",
+    title: "Zero-Egress Golden Harness & Shadow Twin Capture",
+    window: "Weeks 4 – 8 (Rolling)",
+    v03: 75,
+    v10: 95,
+    today: [
+      "Zero-egress Databricks SQL Statement Execution parity (`verify-uc`) computing Tier 1/2/3 + BIT_XOR(XXHASH64(*)) inside customer VPC",
+      "Local DuckDB vectorized 3-tier parity engine supporting CSV, TSV, Parquet, JSONL, SAS7BDAT & XPT",
+      "PII-safe SHA-256 redacted diff sampling—zero sensitive rows leave Databricks"
+    ],
+    human: [
+      "Establish automated nightly SAS-to-UC Delta landing (`sas_hydrated.*`) for active production tables",
+      "Approve any intentional fix-forward divergences as signed entries in parity_waivers.yaml",
+      "Capture synthetic or anonymized dev slices for rapid local unit testing"
+    ],
+    breakthrough: "Two game-changers: (1) Production Shadowing eliminates months of manual test-data prep by proving parity directly against live `sas_hydrated.*` Delta mirrors inside VPC; (2) Read-only `OPTIONS MPRINT MFILE` capture expands dynamic macro spaghetti into clean, transpilable SAS."
+  },
+  {
+    id: 4,
+    num: "Phase 3",
+    short: "Wave Conversion Swarm",
+    title: "Deterministic Foundation + Autonomous Wave-by-Wave Swarm",
+    window: "Months 2 – 9 (Parallel Cohorts)",
+    v03: 65,
+    v10: 85,
+    today: [
+      "Verified deterministic SAS->PySpark compat primitives (`compat/pyspark_sas.py`: INTCK/INTNX, missing< -inf, NODUPKEY, MERGE)",
+      "Parallel Hydrogen workers + Neon xhigh self-healing escalation locked behind strict upstream parity gates",
+      "Chained wave verification: Wave N consumes Wave N-1's converted outputs (proven 4-hop 100% on CDISC)",
+      "Model-agnostic runtime (Gemini 4, Claude via Enterprise AI Gateway, OpenAI-compatible gateways)"
+    ],
+    human: [
+      "Code review PRs for complex Tier B edge cases & domain-specific business exceptions",
+      "Re-engineer Tier C proprietary SAS engines (PROC MIXED, LIFETEST, SAS/OR) with data scientists",
+      "Tune Spark partitioning, Z-ORDER / Liquid Clustering for multi-billion-row production SLAs"
+    ],
+    breakthrough: "Agent-to-Deterministic Rule Distillation: every time Neon xhigh cracks a recurring enterprise SAS idiom, StrataShift promotes it into a deterministic compat rule. By Wave 5, the swarm barely invokes expensive reasoning—cost drops ~80% while speed jumps 5x."
+  },
+  {
+    id: 5,
+    num: "Phase 4",
+    short: "Dual-Run & Zero-Rewrite Flip",
+    title: "Continuous Burn-In & Zero-Rewrite Cutover",
+    window: "Rolling per Cohort (Months 4 – 12)",
+    v03: 80,
+    v10: 95,
+    today: [
+      "Serverless Databricks Asset Bundle (DABs) workflow generation per wave with upstream dependencies",
+      "Freshness-enforced Table Cutover Registry (`SAS_HYDRATED -> MIGRATED_SHADOW -> PARITY_CERTIFIED -> CUTOVER_ACTIVE`)",
+      "One-command zero-rewrite UC Routing View flip (`stratashift registry routing-views --execute`)",
+      "Instant 1-second rollback back to `sas_hydrated.*` without touching downstream code"
+    ],
+    human: [
+      "Execute 2–4 parallel production business cycles (e.g., 2 month-end closes) alongside SAS",
+      "Update enterprise job schedulers (Autosys / Control-M) to trigger Databricks Workflows",
+      "Business owner final sign-off to flip cohort routing views to `CUTOVER_ACTIVE`"
+    ],
+    breakthrough: "Autonomic Parity Circuit-Breaker: during burn-in, continuous zero-egress parity watches every run. If drift exceeds threshold, StrataShift auto-reverts the Routing View to SAS in <1 second and files a redacted diff ticket—making cutover psychologically and operationally fearless."
+  },
+  {
+    id: 6,
+    num: "Phase 5",
+    short: "Audit, Tier C & Decommission",
+    title: "Regulated Sign-Off, Tier C Modernization & SAS Retirement",
+    window: "Months 6 – 14",
+    v03: 50,
+    v10: 85,
+    today: [
+      "Tamper-evident SHA-256 Parity Certificates & full SQLite audit bundle export (`export_audit_bundle`)",
+      "Executive HTML & Markdown Migration Reports separating final verdicts from full repair audit logs",
+      "Formal signed waiver ledger documenting approved fix-forward changes"
+    ],
+    human: [
+      "Model Risk Management (SR 11-7), Internal Audit, or FDA validation sign-off on statistical Tier C workloads",
+      "Replace legacy ODS RTF/PDF batch reports with modern BI dashboards (Power BI / Databricks AI/BI / Quarto)",
+      "Execute SAS contract non-renewal & decommission on-prem SAS Grid infrastructure"
+    ],
+    breakthrough: "License-Burn Wave Optimizer: instead of retiring SAS all at the end in Month 24, StrataShift sequences cohorts to zero-out specific SAS server nodes and licensed modules (SAS/ETS, SAS/ACCESS, SAS Grid) by Month 6—turning saved license fees into self-funding budget for the rest of the program."
+  }
+];
+
+const MATRIX = [
+  {
+    area: "Wave -1 Root Source Discovery & Acquisition Mapping",
+    v03: 25, v10: 92,
+    auto: "v0.3 detects Excel/UNC; v1.0 adds LIBNAME ORACLE/TERADATA/DB2/ODBC & CONNECT TO extraction, sources.yaml catalog, blast-radius Infra tickets, and Pre-Wave-0 root parity gate.",
+    human: "Provision net-new Lakeflow Connect / ADF / Fivetran connectors and approve cross-domain data sharing."
+  },
+  {
+    area: "Discovery, Lineage & Wave Planning",
+    v03: 85, v10: 95,
+    auto: "Parses .sas/.egp/.log, builds cross-script DAG, detects 14+ semantic hazards, schedules parallel waves, prunes dead code (v1.0).",
+    human: "Confirm ownership boundaries, blackout calendars, and business retirement approvals."
+  },
+  {
+    area: "Tier A Core ETL & Feature Prep (~48% of estate)",
+    v03: 85, v10: 95,
+    auto: "Deterministic SAS compat + Hydrogen/Neon self-healing + automated pytest + Databricks Asset Bundles.",
+    human: "Lightweight PR review and production Spark performance tuning on 100M+ row tables."
+  },
+  {
+    area: "Tier B Dynamic Macros, HASH & External I/O (~15%)",
+    v03: 45, v10: 78,
+    auto: "Flags hazards, scaffolds UC Volume/Excel bridges, files Infra tickets; v1.0 adds MPRINT runtime expansion.",
+    human: "Provision network/SharePoint/DB connectors and verify complex procedural HASH/CALL EXECUTE edge cases."
+  },
+  {
+    area: "Tier C Statistical Procs & ODS Reports (~12%)",
+    v03: 20, v10: 60,
+    auto: "Auto-quarantines blast radius, assigns Biostats/Actuarial owners; v1.0 adds statsmodels/lifelines templates & statistical tolerance certs.",
+    human: "Model Risk / actuarial equivalence sign-off and redesign of pixel-exact ODS RTF/PDF layouts into modern BI."
+  },
+  {
+    area: "Mathematical Data Parity & Reconciliation",
+    v03: 90, v10: 97,
+    auto: "3-tier DuckDB + zero-egress Databricks SQL (`BIT_XOR(XXHASH64(*))`), SHA-256 certificates, signed waivers, redacted diffs.",
+    human: "Approve intentional fix-forward business rule changes and investigate legacy SAS bugs uncovered by parity."
+  },
+  {
+    area: "Mixed-Estate Coexistence & Zero-Rewrite Cutover",
+    v03: 85, v10: 95,
+    auto: "Table Cutover Registry, freshness TTL gates, zero-rewrite UC Routing Views, instant rollback; v1.0 adds auto circuit-breaker.",
+    human: "Trigger nightly `sas_hydrated.*` landing pipelines and issue executive go-live approval."
+  },
+  {
+    area: "Enterprise Scheduling & Downstream BI Cutover",
+    v03: 35, v10: 75,
+    auto: "Emits Serverless DABs DAGs; v1.0 adds Autosys/Control-M JIL parser & BI connection-string discovery.",
+    human: "Repoint downstream Tableau/Power BI/Excel ODBC consumers and retire legacy scheduler trees."
+  },
+  {
+    area: "Governance, Audit & License Decommissioning",
+    v03: 60, v10: 85,
+    auto: "Exportable JSON audit bundles, Jira/ADO/GitHub sync, HTML Lineage Explorer; v1.0 adds SR 11-7 dossier & license-burn optimizer.",
+    human: "Formal regulatory sign-off, SAS vendor contract negotiation, and on-prem hardware shutdown."
+  }
+];
+
+function fmt(n) { return Math.round(n).toLocaleString(); }
+
+function renderSimulator(total) {
+  document.getElementById("estateCountLabel").textContent = `${fmt(total)} programs`;
+  const dead = Math.round(total * 0.25);
+  const tiera = Math.round(total * 0.48);
+  const tierb = Math.round(total * 0.15);
+  const tierc = total - dead - tiera - tierb;
+  const active = total - dead;
+
+  // Coverage of active estate
+  const autoV03 = Math.round(tiera * 0.85 + tierb * 0.45 + tierc * 0.20);
+  const autoV10 = Math.round(tiera * 0.95 + tierb * 0.78 + tierc * 0.60);
+  const pctV03 = Math.round((autoV03 / active) * 100);
+  const pctV10 = Math.round((autoV10 / active) * 100);
+
+  // Cost/time model (~$5,000/script manual SI fully loaded incl. testing & dual run)
+  const manualCostM = (total * 5000) / 1e6;
+  const v03CostM = (active * 5000 * (1 - (pctV03 * 0.72) / 100)) / 1e6;
+  const v10CostM = (active * 5000 * (1 - (pctV10 * 0.82) / 100)) / 1e6;
+
+  const manualMonths = Math.max(12, Math.round(12 + (total / 5000) * 18));
+  const v03Months = Math.max(5, Math.round(manualMonths * 0.48));
+  const v10Months = Math.max(3, Math.round(manualMonths * 0.30));
+
+  document.getElementById("simLegend").innerHTML = `
+    <div class="leg-item">
+      <div class="leg-top"><span class="dot" style="background:#64748b"></span>Dead / Orphaned (${fmt(dead)})</div>
+      <div class="leg-meta">25% retired on Day 1 via Forensic Pruning — $0 migration cost</div>
+    </div>
+    <div class="leg-item">
+      <div class="leg-top"><span class="dot" style="background:var(--green)"></span>Tier A Core ETL (${fmt(tiera)})</div>
+      <div class="leg-meta">85% autonomous today → 95% with v1.0 rule distillation</div>
+    </div>
+    <div class="leg-item">
+      <div class="leg-top"><span class="dot" style="background:var(--amber)"></span>Tier B Dynamic / I/O (${fmt(tierb)})</div>
+      <div class="leg-meta">45% today → 78% with MPRINT capture &amp; UC Volume bridges</div>
+    </div>
+    <div class="leg-item">
+      <div class="leg-top"><span class="dot" style="background:var(--rose)"></span>Tier C Stat / ODS (${fmt(tierc)})</div>
+      <div class="leg-meta">20% today → 60% with statistical tolerance &amp; Python/R templates</div>
+    </div>
+  `;
+
+  document.getElementById("simOutcomes").innerHTML = `
+    <div class="outcome-box">
+      <h4>Traditional Manual SI Baseline</h4>
+      <div class="outcome-big c-rose">$${manualCostM.toFixed(1)}M · ~${manualMonths} mo</div>
+      <div class="outcome-sub">Translates all ${fmt(total)} scripts (incl. dead code); manual QA &amp; big-bang cutover risk</div>
+    </div>
+    <div class="outcome-box">
+      <h4>With StrataShift Today (v0.3)</h4>
+      <div class="outcome-big c-blue">$${v03CostM.toFixed(1)}M · ~${v03Months} mo</div>
+      <div class="outcome-sub"><strong>${pctV03}%</strong> of ${fmt(active)} active scripts automated (${fmt(autoV03)} units) + 100% 3-tier parity proof</div>
+    </div>
+    <div class="outcome-box">
+      <h4>With StrataShift Horizon (v1.0)</h4>
+      <div class="outcome-big c-green">$${v10CostM.toFixed(1)}M · ~${v10Months} mo</div>
+      <div class="outcome-sub"><strong>${pctV10}%</strong> of active estate automated (${fmt(autoV10)} units) + mid-flight SAS license retirement</div>
+    </div>
+  `;
+}
+
+let activePhase = 0;
+function renderPhases() {
+  const tabsEl = document.getElementById("phaseTabs");
+  tabsEl.innerHTML = PHASES.map(p => `
+    <button class="phase-tab ${p.id === activePhase ? 'active' : ''}" data-phase="${p.id}">
+      <div class="pt-num">${p.num} · ${p.window}</div>
+      <div class="pt-title">${p.short}</div>
+      <div class="pt-bars">
+        <div class="mini-track"><div class="mini-fill" style="width:${p.v03}%"></div></div>
+        <span>${p.v03}% → ${p.v10}%</span>
+      </div>
+    </button>
+  `).join("");
+
+  tabsEl.querySelectorAll(".phase-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activePhase = Number(btn.dataset.phase);
+      renderPhases();
+    });
+  });
+
+  const p = PHASES[activePhase];
+  document.getElementById("phaseDetail").innerHTML = `
+    <div class="pd-header">
+      <div>
+        <div class="pd-window">${p.num} &nbsp;·&nbsp; ${p.window}</div>
+        <div class="pd-title">${p.title}</div>
+      </div>
+      <div class="pd-gauges">
+        <div class="gauge">
+          <div class="gauge-lbl">StrataShift Today</div>
+          <div class="gauge-val c-blue">${p.v03}%</div>
+        </div>
+        <div class="gauge">
+          <div class="gauge-lbl">Ambitious v1.0</div>
+          <div class="gauge-val c-green">${p.v10}%</div>
+        </div>
+      </div>
+    </div>
+    <div class="pd-grid">
+      <div class="pd-col">
+        <h3 class="c-blue">Automated by StrataShift Today</h3>
+        <ul>${p.today.map(x => `<li>${x}</li>`).join("")}</ul>
+      </div>
+      <div class="pd-col">
+        <h3 class="c-amber">Human &amp; Enterprise Platform Ownership</h3>
+        <ul>${p.human.map(x => `<li>${x}</li>`).join("")}</ul>
+      </div>
+    </div>
+    <div class="ambitious-box">
+      <div class="ambitious-tag">Divergent &amp; Ambitious Breakthrough</div>
+      <p>${p.breakthrough}</p>
+    </div>
+  `;
+}
+
+function renderMatrix() {
+  document.getElementById("matrixBody").innerHTML = MATRIX.map(m => `
+    <tr>
+      <td><strong>${m.area}</strong></td>
+      <td class="bar-cell">
+        <div class="dual-bar">
+          <div class="bar-row"><span style="width:28px;color:var(--accent)">v0.3</span><div class="bar-bg"><div class="bar-v03" style="width:${m.v03}%"></div></div><span style="width:32px;text-align:right">${m.v03}%</span></div>
+          <div class="bar-row"><span style="width:28px;color:var(--green)">v1.0</span><div class="bar-bg"><div class="bar-v10" style="width:${m.v10}%"></div></div><span style="width:32px;text-align:right">${m.v10}%</span></div>
+        </div>
+      </td>
+      <td>${m.auto}</td>
+      <td style="color:var(--muted)">${m.human}</td>
+    </tr>
+  `).join("");
+}
+
+const slider = document.getElementById("estateSlider");
+slider.addEventListener("input", e => {
+  document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+  renderSimulator(Number(e.target.value));
+});
+document.querySelectorAll(".preset-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    slider.value = btn.dataset.val;
+    renderSimulator(Number(btn.dataset.val));
+  });
+});
+
+const ROADMAP = [
+  { rank: 1, prio: "P0", target: "v0.4.0", name: "Wave -1 Root Source Catalog & Pre-Wave-0 Parity Gate", why: "Hits every enterprise BEFORE Wave 0 starts. Extracts Oracle/Teradata/DB2/ODBC LIBNAMEs, CONNECT TO pass-through SQL, INFILE drops & cross-domain SAS libs; maps to ALREADY_IN_DATABRICKS, NEEDS_ACQUISITION (auto-filing Infra tickets), or BRIDGE_VIA_SAS_HYDRATED; proves Bronze vs. SAS root parity upfront and renders Root -> Gold lineage." },
+  { rank: 2, prio: "P0", target: "v0.4.0", name: "Shadow Dual-Run Tracker & Autonomic Circuit-Breaker", why: "Enterprises never cut over after 1 run. Tracks N consecutive verify-uc cycles (14 days + month-end), enforces cutover gates, and auto-reverts UC Routing Views back to sas_hydrated.* in <1s if burn-in drift occurs." },
+  { rank: 3, prio: "P1", target: "v0.5.0", name: "MPRINT Dynamic Macro De-Obfuscator", why: "Biggest single coverage jump (~60% -> 75%+). Pairs raw .sas with one-shot OPTIONS MPRINT MFILE runtime logs to turn CALL EXECUTE & nested %MACRO spaghetti into clean Tier A units." },
+  { rank: 4, prio: "P1", target: "v0.5.0", name: "Kill-Before-Convert Forensic Pruner", why: "Highest Day-1 CFO ROI. Intersects static lineage with 12-month Autosys/Control-M/LSF run logs to retire 20-30% dead/orphan scripts before Wave 0 for $0." },
+  { rank: 5, prio: "P1", target: "v0.6.0", name: "Agent-to-Deterministic Rule Distillation & AST Pre-Compiler", why: "Collapses LLM token spend & latency across 5,000-script estates. Translates standard LIBNAME/SORT/FORMAT/SQL deterministically ($0) and promotes recurring Neon xhigh fixes into shared/sas_compat.py." },
+  { rank: 6, prio: "P1", target: "v0.6.0", name: "Native Enterprise Cloud LLM Presets", why: "Removes InfoSec procurement friction with drop-in presets for Databricks FMAPI, AWS Bedrock, Azure OpenAI, and Vertex AI inside corporate VPCs." },
+  { rank: 7, prio: "P2", target: "v0.7.0", name: "Tier-C Statistical Parity & SR 11-7 / FDA Dossier", why: "Unlocks PROC LOGISTIC/MIXED/LIFETEST via statistical tolerance bands (KS-test, AUC/RMSE, quantiles) and one-click regulator-ready SHA-256 evidence bundles." },
+  { rank: 8, prio: "P2", target: "v0.8.0", name: "Enterprise Scheduler Bridge (Autosys / Control-M -> DABs)", why: "Parses external JIL/XML job dependencies and business calendars into serverless Databricks Asset Bundle schedules and triggers." },
+  { rank: 9, prio: "P2", target: "v0.9.0", name: "License-Burn Wave Optimizer", why: "Tags scripts by licensed SAS module (SAS/ETS, SAS/STAT, SAS/ACCESS) and sequences cohorts to retire expensive SAS contracts by Month 6, self-funding later phases." },
+  { rank: 10, prio: "P3", target: "v1.0.0", name: "Ecosystem Expansion (dbt-databricks & 2nd Platform Path)", why: "Deliberately last: after SAS -> Databricks is battle-tested end-to-end, ship optional dbt-databricks emitter, stable Plugin SDK, and community-voted 2nd path (Snowflake or Teradata)." }
+];
+
+function renderRoadmap(filterPrio = "ALL") {
+  const rows = filterPrio === "ALL" ? ROADMAP : ROADMAP.filter(r => r.prio === filterPrio);
+  const badgeColor = { P0: "c-rose", P1: "c-amber", P2: "c-blue", P3: "c-purple" };
+  document.getElementById("roadmapBody").innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>#${r.rank}</strong></td>
+      <td><strong class="${badgeColor[r.prio]}">${r.prio}</strong></td>
+      <td><code>${r.target}</code></td>
+      <td><strong>${r.name}</strong></td>
+      <td style="color:#cdd9ee">${r.why}</td>
+    </tr>
+  `).join("");
+}
+
+document.querySelectorAll("#prioFilters .preset-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#prioFilters .preset-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    renderRoadmap(btn.dataset.prio);
+  });
+});
+
+renderSimulator(5000);
+renderPhases();
+renderMatrix();
+renderRoadmap("ALL");
+</script>
+</body>
+</html>
