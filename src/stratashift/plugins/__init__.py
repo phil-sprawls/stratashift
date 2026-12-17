@@ -3,6 +3,7 @@
 from stratashift.plugins.base import PluginRegistry, SourcePlugin, TargetPlugin, registry
 from stratashift.plugins.dag_planner import DAGWavePlanner
 from stratashift.plugins.databricks_plugin import DatabricksTargetPlugin
+from stratashift.plugins.egp_extractor import extract_egp
 from stratashift.plugins.mprint_deobfuscator import (
     MPrintDeobfuscator,
     generate_mprint_capture_wrapper,
@@ -22,6 +23,7 @@ __all__ = [
     "SASSourcePlugin",
     "SourcePlugin",
     "TargetPlugin",
+    "extract_egp",
     "generate_mprint_capture_wrapper",
     "parse_sas_runtime_log",
     "registry",

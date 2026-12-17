@@ -42,11 +42,13 @@ from stratashift.models import (
     TableCutoverState,
     UnitStatus,
 )
+from stratashift.notebook import SelfServiceSession
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.plugins import (
     DAGWavePlanner,
     MPrintDeobfuscator,
+    extract_egp,
     generate_mprint_capture_wrapper,
     registry,
 )
@@ -1250,6 +1252,156 @@ def rules_cmd(
         json_out.parent.mkdir(parents=True, exist_ok=True)
         json_out.write_text(
             json.dumps([r.model_dump(mode="json") for r in rules], indent=2),
+            encoding="utf-8",
+        )
+
+
+# ---------------------------------------------------------------------------
+# v0.7.0 Individual Self-Service Databricks Notebook Mode & .egp CLI
+# ---------------------------------------------------------------------------
+
+notebook_app = typer.Typer(
+    help="Individual Self-Service Databricks Notebook Mode (private .sas & .egp conversion)."
+)
+app.add_typer(notebook_app, name="notebook")
+
+
+@app.command("egp-extract")
+def egp_extract_cmd(
+    egp_path: Path = typer.Argument(..., exists=True, help="SAS Enterprise Guide (.egp) project archive."),
+    out_dir: Path = typer.Option(Path("./extracted_egp"), "--out-dir", "-o", help="Directory for ordered .sas files."),
+) -> None:
+    """Extract embedded SAS programs from a SAS Enterprise Guide (.egp) archive in process-flow order."""
+    res = extract_egp(egp_path, output_dir=out_dir)
+    table = Table(title=f"Extracted SAS EG Project: {res.project_name}", header_style="bold cyan")
+    table.add_column("#", justify="right")
+    table.add_column("Label")
+    table.add_column("Flow")
+    table.add_column("Output File")
+    table.add_column("Dependencies")
+    for p in res.programs:
+        table.add_row(
+            str(p.order_index),
+            p.label,
+            p.process_flow,
+            p.relative_filename,
+            ", ".join(p.dependencies) or "—",
+        )
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Programs Extracted : [bold green]{len(res.programs)}[/bold green]\n"
+            f"Output Directory   : {res.extracted_dir}",
+            title="SAS Enterprise Guide (.egp) Extraction",
+        )
+    )
+
+
+@notebook_app.command("convert")
+def notebook_convert_cmd(
+    source_path: Path = typer.Argument(..., exists=True, help="Private .sas script or .egp project archive."),
+    out_dir: Path = typer.Option(Path("./notebook_out"), "--out-dir", "-o", help="Output directory for Databricks notebook(s) & HTML card."),
+    catalog: str = typer.Option("main", "--catalog"),
+    schema: str = typer.Option("default", "--schema"),
+    notebook_format: str = typer.Option("databricks_py", "--format", help="'databricks_py' or 'ipynb'."),
+    inputs_dir: Path | None = typer.Option(None, "--inputs-dir", help="Optional sample inputs folder for inline parity."),
+    baseline_dir: Path | None = typer.Option(None, "--baseline-dir", help="Optional SAS baseline outputs folder for inline parity."),
+    central_state_db: Path | None = typer.Option(None, "--central-state-db", help="Optional read-only central state.db for UC auto-binding."),
+    sources_yaml: Path | None = typer.Option(None, "--sources", help="Optional read-only sources.yaml for UC auto-binding."),
+    publish_receipt_to: Path | None = typer.Option(None, "--publish-receipt-to", help="Opt-in metadata-only receipt destination (.db or .jsonl)."),
+    user_id: str | None = typer.Option(None, "--user-id"),
+) -> None:
+    """Convert a single private .sas file or .egp project into runnable Databricks notebook(s) + HTML scorecard."""
+    session = SelfServiceSession(
+        catalog=catalog,
+        schema=schema,
+        central_state_db=central_state_db,
+        sources_yaml=sources_yaml,
+        publish_receipt_to=publish_receipt_to,
+        user_id=user_id,
+        notebook_format=notebook_format,
+        auto_display=False,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ext = ".ipynb" if notebook_format == "ipynb" else ".py"
+
+    if source_path.suffix.lower() == ".egp":
+        results = session.convert_egp(
+            source_path,
+            output_dir=out_dir,
+            inputs_dir=inputs_dir,
+            baseline_dir=baseline_dir,
+        )
+    else:
+        nb_out = out_dir / f"{source_path.stem}_notebook{ext}"
+        results = [
+            session.convert_sas(
+                source_path,
+                inputs_dir=inputs_dir,
+                baseline_dir=baseline_dir,
+                output_notebook=nb_out,
+            )
+        ]
+
+    for idx, res in enumerate(results, start=1):
+        card_file = out_dir / f"parity_card_{idx:02d}.html"
+        card_file.write_text(res.html_card, encoding="utf-8")
+
+    table = Table(title="StrataShift Self-Service Notebook Conversion", header_style="bold cyan")
+    table.add_column("Source")
+    table.add_column("Mode")
+    table.add_column("UC Auto-Bound", justify="right")
+    table.add_column("Parity")
+    table.add_column("Output Notebook")
+    for res in results:
+        mode = "[green]Deterministic ($0)[/green]" if res.compiled_deterministically else res.llm_provider_used
+        parity_str = (
+            "[bold green]PASS[/bold green]"
+            if res.parity_passed is True
+            else ("[bold red]FAIL[/bold red]" if res.parity_passed is False else "Not Run")
+        )
+        table.add_row(
+            res.source_name,
+            mode,
+            str(len(res.resolved_uc_tables)),
+            parity_str,
+            res.notebook_path or "—",
+        )
+    console.print(table)
+
+
+@app.command("receipts")
+def receipts_cmd(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Export metadata-only receipts as JSON."),
+) -> None:
+    """List opt-in privacy-preserving self-service migration receipts (metadata-only, zero code)."""
+    store = StateStore(state_db)
+    receipts = store.list_self_service_receipts()
+    table = Table(title="Self-Service Governance Receipts (Metadata-Only)", header_style="bold cyan")
+    table.add_column("Receipt ID")
+    table.add_column("User")
+    table.add_column("Source")
+    table.add_column("Legacy Tables Read")
+    table.add_column("UC Bound", justify="right")
+    table.add_column("Parity")
+    for r in receipts:
+        p = "PASS" if r.parity_passed is True else ("FAIL" if r.parity_passed is False else "N/A")
+        table.add_row(
+            r.receipt_id,
+            r.user_id,
+            r.source_name,
+            ", ".join(r.legacy_tables_read) or "—",
+            str(len(r.resolved_uc_tables)),
+            p,
+        )
+    console.print(table)
+    if json_out is not None:
+        import json
+
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(
+            json.dumps([r.model_dump(mode="json") for r in receipts], indent=2),
             encoding="utf-8",
         )
 

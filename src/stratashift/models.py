@@ -752,3 +752,85 @@ class DistilledRule(BaseModel):
     source_unit_id: str = ""
     reuse_count: int = 0
     created_at: datetime = Field(default_factory=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# v0.7.0 Individual Self-Service Databricks Notebook Mode & SAS EG (.egp) Models
+# ---------------------------------------------------------------------------
+
+
+class EGPProgramNode(BaseModel):
+    """Single SAS program node extracted from a SAS Enterprise Guide (.egp) project."""
+
+    program_id: str
+    label: str
+    process_flow: str = "Process Flow"
+    order_index: int = 0
+    relative_filename: str = ""
+    code: str = ""
+    dependencies: list[str] = Field(default_factory=list)
+
+
+class EGPExtractionResult(BaseModel):
+    """Result of unpacking a SAS Enterprise Guide (.egp) archive into ordered SAS scripts."""
+
+    egp_path: str
+    project_name: str
+    extracted_dir: str = ""
+    programs: list[EGPProgramNode] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SelfServiceReceipt(BaseModel):
+    """Privacy-preserving, zero-code governance receipt for self-service analyst migrations.
+
+    Contains ONLY metadata (table references, parity status, hazard codes, SHA-256 hash)
+    so central teams can track SAS server decommission progress without ever seeing or
+    collecting the analyst's private SAS source code.
+    """
+
+    receipt_id: str
+    user_id: str = "anonymous"
+    source_name: str
+    source_kind: str = Field(
+        default="sas_file",
+        description="'inline_sas', 'sas_file', or 'egp_project'",
+    )
+    source_hash_sha256: str
+    legacy_tables_read: list[str] = Field(default_factory=list)
+    legacy_tables_written: list[str] = Field(default_factory=list)
+    resolved_uc_tables: dict[str, str] = Field(default_factory=dict)
+    compiled_deterministically: bool = False
+    llm_provider_used: str = "none"
+    parity_passed: bool | None = None
+    parity_score: float | None = None
+    hazard_codes: list[str] = Field(default_factory=list)
+    recorded_at: datetime = Field(default_factory=utc_now)
+
+
+class NotebookConversionResult(BaseModel):
+    """End-to-end result of converting a SAS script or .egp program in Self-Service Notebook Mode."""
+
+    source_name: str
+    source_kind: str = "sas_file"
+    compiled_deterministically: bool = False
+    llm_provider_used: str = "none"
+    patterns_compiled: list[str] = Field(default_factory=list)
+    notebook_format: str = "databricks_py"
+    notebook_path: str = ""
+    notebook_source: str = ""
+    python_code: str = ""
+    legacy_tables_read: list[str] = Field(default_factory=list)
+    legacy_tables_written: list[str] = Field(default_factory=list)
+    resolved_uc_tables: dict[str, str] = Field(default_factory=dict)
+    unresolved_tables: list[str] = Field(default_factory=list)
+    hazards: list[SemanticHazard] = Field(default_factory=list)
+    parity_certificates: list[ParityCertificate] = Field(default_factory=list)
+    parity_passed: bool | None = None
+    receipt: SelfServiceReceipt | None = None
+    html_card: str = ""
+    warnings: list[str] = Field(default_factory=list)
+
+    def _repr_html_(self) -> str:
+        """Auto-render interactive parity scorecard inside Jupyter & Databricks notebooks."""
+        return self.html_card

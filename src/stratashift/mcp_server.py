@@ -23,6 +23,7 @@ from stratashift.governance import (
     TableCutoverRegistry,
     load_runtime_telemetry,
 )
+from stratashift.notebook import SelfServiceSession
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
 from stratashift.parity.spark_parity import generate_spark_parity_sql
@@ -225,6 +226,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["source_dir"],
         },
     },
+    {
+        "name": "stratashift_notebook_convert",
+        "description": (
+            "Individual Self-Service Databricks Notebook Mode: convert a private .sas script or SAS Enterprise Guide "
+            "(.egp) project into runnable Databricks notebook(s) with read-only Unity Catalog auto-binding, optional "
+            "inline parity verification, interactive HTML scorecard, and opt-in metadata-only governance receipt."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_path": {"type": "string", "description": "Path to private .sas or .egp file."},
+                "out_dir": {"type": "string", "description": "Optional output directory for generated notebook(s)."},
+                "catalog": {"type": "string", "default": "main"},
+                "schema": {"type": "string", "default": "default"},
+                "notebook_format": {"type": "string", "default": "databricks_py"},
+                "inputs_dir": {"type": "string"},
+                "baseline_dir": {"type": "string"},
+                "central_state_db": {"type": "string"},
+                "sources_yaml": {"type": "string"},
+                "publish_receipt_to": {"type": "string"},
+                "user_id": {"type": "string"},
+            },
+            "required": ["source_path"],
+        },
+    },
 ]
 
 
@@ -405,6 +431,58 @@ class StrataShiftMCPServer:
                 "compiled_deterministically": compiled_cnt,
                 "estimated_tokens_saved": sum(r["estimated_tokens_saved"] for r in results),
                 "results": results,
+            }
+
+        if name == "stratashift_notebook_convert":
+            src_path = Path(arguments["source_path"])
+            out_dir = Path(arguments["out_dir"]) if arguments.get("out_dir") else None
+            nb_fmt = str(arguments.get("notebook_format", "databricks_py"))
+            session = SelfServiceSession(
+                catalog=str(arguments.get("catalog", "main")),
+                schema=str(arguments.get("schema", "default")),
+                central_state_db=Path(arguments["central_state_db"]) if arguments.get("central_state_db") else None,
+                sources_yaml=Path(arguments["sources_yaml"]) if arguments.get("sources_yaml") else None,
+                publish_receipt_to=Path(arguments["publish_receipt_to"]) if arguments.get("publish_receipt_to") else None,
+                user_id=arguments.get("user_id"),
+                notebook_format=nb_fmt,
+                auto_display=False,
+            )
+            inputs_dir = Path(arguments["inputs_dir"]) if arguments.get("inputs_dir") else None
+            baseline_dir = Path(arguments["baseline_dir"]) if arguments.get("baseline_dir") else None
+            if src_path.suffix.lower() == ".egp":
+                conv_list = session.convert_egp(
+                    src_path,
+                    output_dir=out_dir,
+                    inputs_dir=inputs_dir,
+                    baseline_dir=baseline_dir,
+                )
+            else:
+                ext = ".ipynb" if nb_fmt == "ipynb" else ".py"
+                nb_out = (out_dir / f"{src_path.stem}_notebook{ext}") if out_dir else None
+                conv_list = [
+                    session.convert_sas(
+                        src_path,
+                        inputs_dir=inputs_dir,
+                        baseline_dir=baseline_dir,
+                        output_notebook=nb_out,
+                    )
+                ]
+            return {
+                "converted_count": len(conv_list),
+                "results": [
+                    {
+                        "source_name": r.source_name,
+                        "source_kind": r.source_kind,
+                        "compiled_deterministically": r.compiled_deterministically,
+                        "llm_provider_used": r.llm_provider_used,
+                        "notebook_path": r.notebook_path,
+                        "resolved_uc_tables": r.resolved_uc_tables,
+                        "unresolved_tables": r.unresolved_tables,
+                        "parity_passed": r.parity_passed,
+                        "receipt": r.receipt.model_dump(mode="json") if r.receipt else None,
+                    }
+                    for r in conv_list
+                ],
             }
 
         raise ValueError(f"Unknown MCP tool: {name}")

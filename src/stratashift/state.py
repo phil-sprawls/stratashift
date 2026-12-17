@@ -20,6 +20,7 @@ from stratashift.models import (
     MigrationUnit,
     ParityCertificate,
     RootSourceEntry,
+    SelfServiceReceipt,
     ShadowRunRecord,
     SwarmTaskEvent,
     TableRegistryEntry,
@@ -132,6 +133,15 @@ class StateStore:
                     reuse_count INTEGER NOT NULL DEFAULT 0,
                     payload_json TEXT NOT NULL,
                     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS self_service_receipts (
+                    receipt_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    source_name TEXT NOT NULL,
+                    parity_passed INTEGER,
+                    payload_json TEXT NOT NULL,
+                    recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
@@ -563,8 +573,41 @@ class StateStore:
             ).fetchall()
             return [DistilledRule.model_validate_json(r["payload_json"]) for r in rows]
 
+    # ------------------------------------------------------------------
+    # v0.7.0 Privacy-Preserving Self-Service Receipts (Metadata-Only)
+    # ------------------------------------------------------------------
+
+    def save_self_service_receipt(self, receipt: SelfServiceReceipt) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO self_service_receipts (
+                    receipt_id, user_id, source_name, parity_passed, payload_json, recorded_at
+                )
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(receipt_id) DO UPDATE SET
+                    parity_passed = excluded.parity_passed,
+                    payload_json = excluded.payload_json,
+                    recorded_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    receipt.receipt_id,
+                    receipt.user_id,
+                    receipt.source_name,
+                    None if receipt.parity_passed is None else (1 if receipt.parity_passed else 0),
+                    receipt.model_dump_json(),
+                ),
+            )
+
+    def list_self_service_receipts(self) -> list[SelfServiceReceipt]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM self_service_receipts ORDER BY recorded_at DESC, receipt_id ASC"
+            ).fetchall()
+            return [SelfServiceReceipt.model_validate_json(r["payload_json"]) for r in rows]
+
     def export_audit_bundle(self, destination: Path) -> Path:
-        """Export the full migration state, root sources, table registry, shadow runs, distilled rules, certificates & events."""
+        """Export the full migration state, root sources, table registry, shadow runs, distilled rules, receipts, certificates & events."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         plan = self.load_wave_plan()
         contract = self.load_contract()
@@ -578,6 +621,9 @@ class StateStore:
             "table_registry": [t.model_dump(mode="json") for t in self.list_table_entries()],
             "shadow_runs": [s.model_dump(mode="json") for s in self.list_shadow_runs()],
             "distilled_rules": [d.model_dump(mode="json") for d in self.list_distilled_rules()],
+            "self_service_receipts": [
+                s.model_dump(mode="json") for s in self.list_self_service_receipts()
+            ],
             "certificates": [c.model_dump(mode="json") for c in self.list_certificates()],
             "events": [e.model_dump(mode="json") for e in self.list_events(limit=1000)],
         }
