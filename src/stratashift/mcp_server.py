@@ -21,10 +21,11 @@ from stratashift.governance import (
     ForensicPruner,
     ShadowDualRunTracker,
     TableCutoverRegistry,
+    build_orchestration_bridge,
     generate_compliance_dossier,
     load_runtime_telemetry,
 )
-from stratashift.models import ComplianceFramework
+from stratashift.models import ComplianceFramework, OrchestrationMode
 from stratashift.notebook import SelfServiceSession
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
@@ -299,6 +300,28 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["state_db", "output_dir"],
         },
     },
+    {
+        "name": "stratashift_schedule_bridge",
+        "description": (
+            "Parse any supported enterprise schedule export (AutoSys JIL, Control-M XML, Windows Task XML, "
+            "Crontab, or Universal CSV/YAML manifest) and emit Serverless Databricks Asset Bundles (Migrate Mode) "
+            "and/or external scheduler trigger wrappers (Coexistence Mode)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "schedule_path": {"type": "string"},
+                "output_dir": {"type": "string"},
+                "platform": {"type": "string", "default": "auto"},
+                "mode": {"type": "string", "default": "both"},
+                "source_dir": {"type": "string"},
+                "catalog": {"type": "string", "default": "enterprise_migration"},
+                "schema": {"type": "string", "default": "bronze_raw"},
+                "project_name": {"type": "string", "default": "enterprise-migration"},
+            },
+            "required": ["schedule_path", "output_dir"],
+        },
+    },
 ]
 
 
@@ -570,6 +593,21 @@ class StrataShiftMCPServer:
                 extra_waivers=extra_w,
             )
             return dossier.model_dump(mode="json")
+
+        if name == "stratashift_schedule_bridge":
+            src_dir = Path(arguments["source_dir"]) if arguments.get("source_dir") else None
+            sched_units = registry.get_source("sas").discover(src_dir) if src_dir and src_dir.exists() else None
+            _, bridge_report = build_orchestration_bridge(
+                Path(arguments["schedule_path"]),
+                output_dir=Path(arguments["output_dir"]),
+                platform=str(arguments.get("platform", "auto")),
+                mode=OrchestrationMode(str(arguments.get("mode", "both")).lower()),
+                project_name=str(arguments.get("project_name", "enterprise-migration")),
+                catalog=str(arguments.get("catalog", "enterprise_migration")),
+                schema=str(arguments.get("schema", "bronze_raw")),
+                units=sched_units,
+            )
+            return bridge_report.model_dump(mode="json")
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

@@ -625,6 +625,11 @@ class EnvironmentProfile(BaseModel):
     databricks_warehouse_id: str | None = None
     databricks_catalogs: list[str] = Field(default_factory=list)
     databricks_fmapi_endpoints: list[str] = Field(default_factory=list)
+    detected_schedulers: list[str] = Field(default_factory=list)
+    recommended_orchestration_mode: str = "native_databricks_workflows"
+    detected_git_provider: str | None = None
+    has_databricks_cli: bool = False
+    detected_pip_index_url: str | None = None
     checks: list[ProbeCheckResult] = Field(default_factory=list)
 
 
@@ -928,3 +933,88 @@ class ComplianceDossier(BaseModel):
     self_service_receipts: int = 0
     manifest_sha256: str = ""
     artifacts: dict[str, str] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# v0.9.0 Dual-Mode Scheduler-Agnostic Orchestration Bridge Models
+# ---------------------------------------------------------------------------
+
+
+class SchedulerPlatform(str, Enum):
+    """Supported enterprise job schedulers & universal schedule manifest format."""
+
+    AUTOSYS = "autosys"
+    CONTROLM = "controlm"
+    CRONTAB = "crontab"
+    WINDOWS_TASK_SCHEDULER = "windows_task_scheduler"
+    SAS_LSF = "sas_lsf"
+    AIRFLOW = "airflow"
+    UNIVERSAL_MANIFEST = "universal_manifest"
+
+
+class OrchestrationMode(str, Enum):
+    """Target orchestration strategy for migrated SAS cohorts."""
+
+    MIGRATE_TO_DABS = "migrate_to_dabs"
+    EXTERNAL_COEXISTENCE = "external_coexistence"
+    BOTH = "both"
+
+
+class SchedulerFileWatcher(BaseModel):
+    """Legacy file watcher / arrival trigger mapped to a Unity Catalog Volume arrival trigger."""
+
+    watch_path: str
+    uc_volume_path: str = ""
+    min_wait_seconds: int = 0
+
+
+class SchedulerJob(BaseModel):
+    """Canonical scheduler-agnostic job definition in StrataShift's SchedulerGraph IR."""
+
+    job_id: str
+    name: str
+    platform: SchedulerPlatform
+    box_or_folder: str = ""
+    job_type: str = Field(
+        default="command",
+        description="'command', 'box', or 'file_watcher'",
+    )
+    command: str = ""
+    sas_script_hint: str = ""
+    matched_unit_id: str | None = None
+    dependencies: list[str] = Field(default_factory=list)
+    cron_expression: str = ""
+    business_calendar: str = ""
+    timezone: str = "UTC"
+    file_watcher: SchedulerFileWatcher | None = None
+    max_retries: int = 2
+    owner: str = ""
+    sla_minutes: int | None = None
+    notes: str = ""
+
+
+class SchedulerGraph(BaseModel):
+    """Normalized enterprise schedule DAG parsed from any supported scheduler export."""
+
+    source_path: str
+    platform: SchedulerPlatform
+    project_name: str = "enterprise-migration"
+    jobs: list[SchedulerJob] = Field(default_factory=list)
+    calendars: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class OrchestrationBridgeReport(BaseModel):
+    """Summary of generated Serverless DABs workflows and/or external coexistence triggers."""
+
+    project_name: str
+    source_platform: SchedulerPlatform
+    mode: OrchestrationMode
+    total_jobs: int = 0
+    command_jobs: int = 0
+    file_watcher_jobs: int = 0
+    matched_sas_units: int = 0
+    dabs_bundle_path: str = ""
+    coexistence_dir: str = ""
+    generated_files: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)

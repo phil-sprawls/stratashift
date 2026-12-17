@@ -40,6 +40,13 @@ from stratashift.governance.root_sources import (
     SourceOverrideSpec,
     load_sources_overlay,
 )
+from stratashift.governance.scheduler_bridge import (
+    build_orchestration_bridge,
+    emit_coexistence_wrappers,
+    emit_databricks_dabs_from_schedule,
+    link_schedule_to_units,
+    parse_schedule,
+)
 from stratashift.governance.shadow_tracker import ShadowDualRunTracker
 from stratashift.governance.table_registry import (
     TableCutoverRegistry,
@@ -57,6 +64,9 @@ __all__ = [
     "SourceOverrideSpec",
     "TableCutoverRegistry",
     "build_lineage_graph_data",
+    "build_orchestration_bridge",
+    "emit_coexistence_wrappers",
+    "emit_databricks_dabs_from_schedule",
     "export_actions_ado_csv",
     "export_actions_csv",
     "export_actions_github_json",
@@ -66,9 +76,11 @@ __all__ = [
     "generate_action_board_html",
     "generate_compliance_dossier",
     "generate_prune_html",
+    "link_schedule_to_units",
     "load_ownership_overlay",
     "load_runtime_telemetry",
     "load_sources_overlay",
+    "parse_schedule",
     "render_compliance_dossier_html",
     "sync_uc_routing_views",
 ]

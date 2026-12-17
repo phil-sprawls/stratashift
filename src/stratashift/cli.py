@@ -22,6 +22,7 @@ from stratashift.governance import (
     RootSourceCatalog,
     ShadowDualRunTracker,
     TableCutoverRegistry,
+    build_orchestration_bridge,
     export_actions_ado_csv,
     export_actions_csv,
     export_actions_github_json,
@@ -34,11 +35,13 @@ from stratashift.governance import (
     load_ownership_overlay,
     load_runtime_telemetry,
     load_sources_overlay,
+    parse_schedule,
     sync_uc_routing_views,
 )
 from stratashift.models import (
     ComplianceFramework,
     MigrationDisposition,
+    OrchestrationMode,
     ParityCertificate,
     RootAcquisitionState,
     TableCutoverState,
@@ -989,14 +992,15 @@ def shadow_promote(
 def probe_cmd(
     offline: bool = typer.Option(False, "--offline", help="Skip remote Databricks/network probes (local toolchain & TLS checks only)."),
     profile: str | None = typer.Option(None, "--profile", help="Optional ~/.databrickscfg profile name."),
+    scan_dir: Path | None = typer.Option(None, "--scan-dir", help="Optional workspace directory to scan for scheduler exports & CI/Git config."),
     catalog: str | None = typer.Option(None, "--catalog", help="Override target Unity Catalog name in adapted YAML."),
     project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
     out_config: Path | None = typer.Option(None, "--out-config", help="Write ready-to-run adapted migration YAML."),
     html_out: Path | None = typer.Option(None, "--html-out", help="Write standalone HTML Environment Readiness Report."),
     json_out: Path | None = typer.Option(None, "--json-out", help="Write raw EnvironmentProfile JSON."),
 ) -> None:
-    """Probe local & enterprise Databricks/AI capabilities and synthesize an adapted migration.yaml."""
-    prober = EnvironmentProber(offline=offline, databricks_profile=profile)
+    """Probe local & enterprise Databricks/AI/orchestration capabilities and synthesize an adapted migration.yaml."""
+    prober = EnvironmentProber(offline=offline, databricks_profile=profile, scan_dir=scan_dir)
     env_profile = prober.probe()
 
     table = Table(title="StrataShift Enterprise Environment Probe", header_style="bold cyan")
@@ -1534,6 +1538,88 @@ def dossier_cmd(
             f"SHA-256 Sums   : {dossier.artifacts['sha256sums']}\n"
             f"Manifest Seal  : {dossier.manifest_sha256}",
             title=f"StrataShift Compliance Dossier ({dossier.dossier_id})",
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# v0.9.0 Dual-Mode Scheduler-Agnostic Orchestration Bridge (`stratashift schedule ...`)
+# ---------------------------------------------------------------------------
+
+schedule_app = typer.Typer(
+    help="Dual-mode Scheduler-Agnostic Orchestration Bridge (AutoSys, Control-M, Cron, WinTask, Universal CSV/YAML -> DABs & Coexistence)."
+)
+app.add_typer(schedule_app, name="schedule")
+
+
+@schedule_app.command("parse")
+def schedule_parse_cmd(
+    schedule_file: Path = typer.Argument(..., exists=True, help="Schedule export (.jil, Control-M/WinTask .xml, crontab, .yaml, .csv)."),
+    platform: str = typer.Option("auto", "--platform", help="auto, autosys, controlm, crontab, windows_task_scheduler, universal_manifest."),
+    project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Optional path to write normalized SchedulerGraph JSON."),
+) -> None:
+    """Parse any supported enterprise schedule export into StrataShift's canonical SchedulerGraph IR."""
+    graph = parse_schedule(schedule_file, platform=platform, project_name=project_name)
+    table = Table(title=f"SchedulerGraph IR ({graph.platform.value}) — {graph.project_name}", header_style="bold cyan")
+    table.add_column("Job ID")
+    table.add_column("Type")
+    table.add_column("Box/Folder")
+    table.add_column("Dependencies")
+    table.add_column("Schedule / Watcher")
+    table.add_column("SAS Hint")
+    for j in graph.jobs:
+        sched = j.file_watcher.watch_path if j.file_watcher else (j.cron_expression or "—")
+        table.add_row(
+            j.job_id,
+            j.job_type,
+            j.box_or_folder or "—",
+            ", ".join(j.dependencies) or "—",
+            sched,
+            j.sas_script_hint or "—",
+        )
+    console.print(table)
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(graph.model_dump_json(indent=2), encoding="utf-8")
+
+
+@schedule_app.command("bridge")
+def schedule_bridge_cmd(
+    schedule_file: Path = typer.Argument(..., exists=True, help="Enterprise schedule export file."),
+    out_dir: Path = typer.Option(Path("./schedule_bridge_out"), "--out-dir", "-o"),
+    platform: str = typer.Option("auto", "--platform"),
+    mode: str = typer.Option("both", "--mode", "-m", help="'migrate_to_dabs', 'external_coexistence', or 'both'."),
+    source_dir: Path | None = typer.Option(None, "--source-dir", help="Optional SAS source dir to auto-link jobs to MigrationUnits."),
+    catalog: str = typer.Option("enterprise_migration", "--catalog"),
+    schema: str = typer.Option("bronze_raw", "--schema"),
+    project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
+) -> None:
+    """Emit Serverless Databricks Asset Bundles (Migrate Mode) and/or external scheduler trigger wrappers (Coexistence Mode)."""
+    try:
+        orch_mode = OrchestrationMode(mode.strip().lower())
+    except ValueError as exc:
+        raise typer.BadParameter("Invalid mode. Choose 'migrate_to_dabs', 'external_coexistence', or 'both'.") from exc
+
+    units = registry.get_source("sas").discover(source_dir) if source_dir and source_dir.exists() else None
+    _, report = build_orchestration_bridge(
+        schedule_file,
+        output_dir=out_dir,
+        platform=platform,
+        mode=orch_mode,
+        project_name=project_name,
+        catalog=catalog,
+        schema=schema,
+        units=units,
+    )
+    console.print(
+        Panel.fit(
+            f"Source Platform : [cyan]{report.source_platform.value}[/cyan]  |  Mode: [bold]{report.mode.value}[/bold]\n"
+            f"Jobs Parsed     : [bold]{report.total_jobs}[/bold] (CMD={report.command_jobs}, FW={report.file_watcher_jobs}, Linked SAS Units={report.matched_sas_units})\n"
+            f"DABs Bundle     : {report.dabs_bundle_path or '—'}\n"
+            f"Coexistence Dir : {report.coexistence_dir or '—'}\n"
+            f"Generated Files : {len(report.generated_files)}",
+            title=f"StrataShift Orchestration Bridge — {report.project_name}",
         )
     )
 

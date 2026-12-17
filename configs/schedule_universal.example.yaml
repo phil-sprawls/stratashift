@@ -1,0 +1,26 @@
+# Universal StrataShift Schedule Manifest (covers Tidal, Stonebranch, IBM IWS, SAS LSF, Airflow, ADF)
+project_name: treasury-nightly
+jobs:
+  - job_id: fw_rates_drop
+    job_type: file_watcher
+    watch_file: \\fileserver\treasury\rates_daily.xlsx
+    platform: universal_manifest
+    owner: treasury_ops@corp.internal
+
+  - job_id: stage_rates
+    box: treasury_box
+    command: sas /prod/treasury/01_load_rates.sas
+    depends_on: [fw_rates_drop]
+    cron: "15 3 * * 1-5"
+    calendar: US_BANK_HOLIDAYS
+    timezone: America/New_York
+    retries: 3
+    owner: treasury_ops@corp.internal
+
+  - job_id: compute_var
+    box: treasury_box
+    command: sas /prod/treasury/02_compute_var.sas
+    depends_on: [stage_rates]
+    calendar: US_BANK_HOLIDAYS
+    retries: 2
+    owner: market_risk@corp.internal

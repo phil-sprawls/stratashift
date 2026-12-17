@@ -1,0 +1,30 @@
+/* Example AutoSys JIL export for StrataShift v0.9.0 Dual-Mode Orchestration Bridge */
+
+insert_job: box_risk_nightly
+job_type: BOX
+days_of_week: mo,tu,we,th,fr
+start_times: "02:30"
+run_calendar: US_NYSE_BUSINESS_DAYS
+timezone: America/New_York
+
+insert_job: fw_oracle_extract
+job_type: FW
+box_name: box_risk_nightly
+watch_file: /mnt/landing/oracle/core_loans_ready.flg
+watch_interval: 60
+
+insert_job: sas_01_stage_loans
+job_type: CMD
+box_name: box_risk_nightly
+command: sas -sysin /prod/sas/01_stage_loans.sas
+condition: s(fw_oracle_extract)
+n_retrys: 3
+owner: risk_etl@corp.internal
+
+insert_job: sas_02_score_portfolio
+job_type: CMD
+box_name: box_risk_nightly
+command: sas -sysin /prod/sas/02_score_portfolio.sas
+condition: s(sas_01_stage_loans)
+n_retrys: 2
+owner: model_risk@corp.internal

@@ -51,16 +51,104 @@ def _detect_ca_bundle() -> tuple[str | None, bool]:
     return None, False
 
 
+def _redact_url_creds(val: str) -> str:
+    if "@" in val and "://" in val:
+        scheme, rest = val.split("://", 1)
+        return f"{scheme}://<redacted>@{rest.split('@', 1)[1]}"
+    return val
+
+
 def _detect_proxy() -> str | None:
     for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         val = (os.environ.get(env_key) or "").strip()
         if val:
-            # Redact any embedded credentials before displaying in reports
-            if "@" in val and "://" in val:
-                scheme, rest = val.split("://", 1)
-                return f"{scheme}://<redacted>@{rest.split('@', 1)[1]}"
-            return val
+            return _redact_url_creds(val)
     return None
+
+
+def _detect_pip_index_url() -> str | None:
+    for env_key in ("PIP_INDEX_URL", "UV_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return _redact_url_creds(val)
+    return None
+
+
+def _detect_git_provider(scan_dir: Path | None) -> tuple[str | None, list[str]]:
+    """Read local `.git/config` and CI workflow files (zero network calls)."""
+    root = Path(scan_dir) if scan_dir else Path.cwd()
+    provider: str | None = None
+    ci_systems: list[str] = []
+
+    git_cfg = root / ".git" / "config"
+    if git_cfg.is_file():
+        try:
+            txt = git_cfg.read_text(encoding="utf-8", errors="replace").lower()
+            if "dev.azure.com" in txt or "visualstudio.com" in txt:
+                provider = "azure_devops"
+            elif "gitlab" in txt:
+                provider = "gitlab"
+            elif "bitbucket" in txt:
+                provider = "bitbucket"
+            elif "github" in txt:
+                provider = "github"
+        except OSError:
+            pass
+
+    if (root / ".github" / "workflows").is_dir() or os.environ.get("GITHUB_ACTIONS"):
+        ci_systems.append("github_actions")
+    if (root / "azure-pipelines.yml").is_file() or os.environ.get("TF_BUILD"):
+        ci_systems.append("azure_pipelines")
+    if (root / ".gitlab-ci.yml").is_file() or os.environ.get("GITLAB_CI"):
+        ci_systems.append("gitlab_ci")
+    if (root / "Jenkinsfile").is_file() or os.environ.get("JENKINS_URL"):
+        ci_systems.append("jenkins")
+
+    return provider, ci_systems
+
+
+def _detect_orchestration_stack(scan_dir: Path | None) -> list[str]:
+    """Read-only detection of enterprise schedulers via CLIs, env vars, or exported files."""
+    found: list[str] = []
+
+    def _add(name: str) -> None:
+        if name not in found:
+            found.append(name)
+
+    if shutil.which("autorep") or shutil.which("sendevent") or os.environ.get("AUTOSERV"):
+        _add("autosys")
+    if shutil.which("ctm") or shutil.which("ctmorder") or os.environ.get("CONTROLM"):
+        _add("controlm")
+    if shutil.which("bsub") or shutil.which("bjobs") or os.environ.get("LSF_ENVDIR"):
+        _add("sas_lsf")
+    if shutil.which("airflow") or _has_module("airflow") or os.environ.get("AIRFLOW_HOME"):
+        _add("airflow")
+    if os.environ.get("AZURE_DATA_FACTORY_NAME") or os.environ.get("ADF_FACTORY_NAME"):
+        _add("azure_data_factory")
+    if shutil.which("crontab"):
+        _add("crontab")
+    if platform.system() == "Windows" and shutil.which("schtasks"):
+        _add("windows_task_scheduler")
+
+    if scan_dir is not None and Path(scan_dir).is_dir():
+        for p in Path(scan_dir).rglob("*"):
+            if not p.is_file():
+                continue
+            low = p.name.lower()
+            if low.endswith(".jil"):
+                _add("autosys")
+            elif low.endswith(".cron") or low == "crontab":
+                _add("crontab")
+            elif low.endswith(".xml"):
+                try:
+                    head = p.read_text(encoding="utf-8", errors="replace")[:600].upper()
+                    if "<DEFTABLE" in head or "<FOLDER" in head or "JOBNAME=" in head:
+                        _add("controlm")
+                    elif "<TASK" in head and "SCHEMAS.MICROSOFT.COM/WINDOWS" in head:
+                        _add("windows_task_scheduler")
+                except OSError:
+                    pass
+    return found
 
 
 class EnvironmentProber:
@@ -72,12 +160,14 @@ class EnvironmentProber:
         offline: bool = False,
         databricks_profile: str | None = None,
         databricks_config_file: Path | None = None,
+        scan_dir: Path | None = None,
         timeout_seconds: float = 12.0,
         session: requests.Session | None = None,
     ) -> None:
         self.offline = offline
         self.databricks_profile = databricks_profile
         self.databricks_config_file = databricks_config_file
+        self.scan_dir = Path(scan_dir) if scan_dir else None
         self.timeout_seconds = timeout_seconds
         self._session = session or requests.Session()
 
@@ -492,6 +582,85 @@ class EnvironmentProber:
             )
         )
 
+        # ------------------------------------------------------------------
+        # 5. Enterprise Orchestration, Git/CI-CD & Packaging Stack (Read-Only)
+        # ------------------------------------------------------------------
+        detected_schedulers = _detect_orchestration_stack(self.scan_dir)
+        enterprise_masters = {"autosys", "controlm", "airflow", "azure_data_factory"}
+        if any(s in enterprise_masters for s in detected_schedulers):
+            recommended_orch = "external_trigger_coexistence"
+            orch_summary = (
+                f"Detected enterprise scheduler(s): {', '.join(detected_schedulers)} — "
+                "recommend Coexistence wrappers or dual-mode `stratashift schedule bridge --mode both`"
+            )
+        else:
+            recommended_orch = "native_databricks_workflows"
+            orch_summary = (
+                f"Detected local/native scheduler(s): {', '.join(detected_schedulers) or 'none'} — "
+                "recommend migrating directly to Serverless Databricks Workflows (DABs)"
+            )
+        checks.append(
+            ProbeCheckResult(
+                check_id="orchestration_stack",
+                category="orchestration_stack",
+                status=ProbeStatus.READY,
+                summary=orch_summary,
+                remediation=(
+                    "Export a JIL / Control-M XML / crontab / universal schedule manifest and run "
+                    "`stratashift schedule bridge <file> --mode both`."
+                ),
+                details={
+                    "detected_schedulers": detected_schedulers,
+                    "recommended_orchestration_mode": recommended_orch,
+                },
+            )
+        )
+
+        has_dbx_cli = bool(shutil.which("databricks"))
+        git_provider, ci_systems = _detect_git_provider(self.scan_dir)
+        checks.append(
+            ProbeCheckResult(
+                check_id="devops_git_ci",
+                category="devops_git_ci",
+                status=ProbeStatus.READY if has_dbx_cli else ProbeStatus.DEGRADED,
+                summary=(
+                    f"Databricks CLI: {'installed' if has_dbx_cli else 'not found'}; "
+                    f"Git host: {git_provider or 'unlinked'}; "
+                    f"CI/CD: {', '.join(ci_systems) or 'none detected'}"
+                ),
+                remediation=(
+                    ""
+                    if has_dbx_cli
+                    else "Optional: install the Databricks CLI (`databricks bundle validate/deploy`) for CI/CD DABs deployment."
+                ),
+                details={
+                    "has_databricks_cli": has_dbx_cli,
+                    "git_provider": git_provider or "",
+                    "ci_systems": ci_systems,
+                },
+            )
+        )
+
+        pip_index = _detect_pip_index_url()
+        checks.append(
+            ProbeCheckResult(
+                check_id="python_packaging_airgap",
+                category="local_toolchain",
+                status=ProbeStatus.READY,
+                summary=(
+                    f"Internal Python package index configured ({pip_index})"
+                    if pip_index
+                    else "Default PyPI package index (no PIP_INDEX_URL / wheelhouse override set)"
+                ),
+                remediation=(
+                    "In air-gapped VPCs, mirror `stratashift` wheels to Artifactory/Nexus and set PIP_INDEX_URL."
+                    if not pip_index
+                    else ""
+                ),
+                details={"pip_index_url": pip_index or ""},
+            )
+        )
+
         # Execution mode selection
         if pyspark_ready:
             recommended_exec = "pyspark_local"
@@ -526,6 +695,11 @@ class EnvironmentProber:
             databricks_warehouse_id=warehouse_id,
             databricks_catalogs=catalogs,
             databricks_fmapi_endpoints=fmapi_endpoints,
+            detected_schedulers=detected_schedulers,
+            recommended_orchestration_mode=recommended_orch,
+            detected_git_provider=git_provider,
+            has_databricks_cli=has_dbx_cli,
+            detected_pip_index_url=pip_index,
             checks=checks,
         )
 
@@ -707,7 +881,7 @@ def generate_probe_html(
 </head>
 <body>
 <div class="wrap">
-  <span style="color:#38bdf8;font-size:11px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase">StrataShift v0.4.1 · Read-Only Environment Auto-Adapter</span>
+  <span style="color:#38bdf8;font-size:11px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase">StrataShift v0.9.0 · Read-Only Enterprise Stack Probe &amp; Auto-Adapter</span>
   <h1>Enterprise Environment Readiness Report</h1>
   <div class="sub">Probed: {html.escape(profile.probed_at.isoformat())} &middot; {html.escape(profile.os_platform)} &middot; Python {html.escape(profile.python_version)}</div>
 
@@ -716,6 +890,7 @@ def generate_probe_html(
     <div class="kpi"><div class="kpi-l">Parity Engine</div><div class="kpi-v">{html.escape(profile.recommended_parity_engine)}</div></div>
     <div class="kpi"><div class="kpi-l">Execution / Compute</div><div class="kpi-v">{html.escape(profile.recommended_execution_mode)} / {html.escape(profile.recommended_compute_mode)}</div></div>
     <div class="kpi"><div class="kpi-l">LLM Transport</div><div class="kpi-v" style="color:#38bdf8">{html.escape(profile.recommended_llm_mode)}</div></div>
+    <div class="kpi"><div class="kpi-l">Orchestration Strategy</div><div class="kpi-v" style="font-size:15px;color:#c084fc">{html.escape(profile.recommended_orchestration_mode)}</div></div>
   </div>
 
   <div class="card">
