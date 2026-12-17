@@ -88,7 +88,7 @@ def load_dataset(path: Path, *, name: str | None = None) -> TabularDataset:
 
     if suffix in (".jsonl", ".ndjson"):
         rows = []
-        columns: list[str] = []
+        columns = []
         seen: set[str] = set()
         with resolved.open("r", encoding="utf-8") as f:
             for line in f:

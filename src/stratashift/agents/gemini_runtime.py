@@ -95,14 +95,18 @@ def extract_json_payload(text: str) -> dict[str, Any]:
     stripped = text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
-            return json.loads(stripped)
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
         except json.JSONDecodeError:
             pass
 
     fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", stripped, flags=re.DOTALL)
     for block in fenced:
         try:
-            return json.loads(block)
+            parsed = json.loads(block)
+            if isinstance(parsed, dict):
+                return parsed
         except json.JSONDecodeError:
             continue
 
@@ -110,7 +114,9 @@ def extract_json_payload(text: str) -> dict[str, Any]:
     last = stripped.rfind("}")
     if first != -1 and last > first:
         try:
-            return json.loads(stripped[first : last + 1])
+            parsed = json.loads(stripped[first : last + 1])
+            if isinstance(parsed, dict):
+                return parsed
         except json.JSONDecodeError:
             pass
 
@@ -120,10 +126,10 @@ def extract_json_payload(text: str) -> dict[str, Any]:
 def extract_code_block(text: str, language: str = "python") -> str:
     """Extract the largest fenced code block for a language, or return trimmed text."""
     pattern = rf"```(?:{re.escape(language)}|py)?\s*\n(.*?)```"
-    matches = re.findall(pattern, text, flags=re.DOTALL | re.IGNORECASE)
+    matches: list[str] = re.findall(pattern, text, flags=re.DOTALL | re.IGNORECASE)
     if matches:
         return max(matches, key=len).strip() + "\n"
-    generic = re.findall(r"```\s*\n(.*?)```", text, flags=re.DOTALL)
+    generic: list[str] = re.findall(r"```\s*\n(.*?)```", text, flags=re.DOTALL)
     if generic:
         return max(generic, key=len).strip() + "\n"
     return text.strip() + "\n"

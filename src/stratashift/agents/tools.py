@@ -70,8 +70,9 @@ class WorkspaceToolbelt:
         for suffix in (".csv", ".tsv"):
             candidate = base / f"{clean}{suffix}"
             if candidate.exists():
+                delimiter = "\t" if suffix == ".tsv" else ","
                 with candidate.open("r", encoding="utf-8", newline="") as f:
-                    reader = csv.DictReader(f)
+                    reader = csv.DictReader(f, delimiter=delimiter)
                     rows = []
                     for idx, row in enumerate(reader):
                         if idx >= limit:
