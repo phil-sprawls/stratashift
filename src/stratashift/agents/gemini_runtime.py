@@ -198,7 +198,6 @@ class GeminiInteractionsBackend:
 
     def __init__(self, config: ModelConfig) -> None:
         self.config = config
-        from google import genai  # Deferred import so dry-run works without SDK init
 
         if config.gateway.provider == "vertex_ai":
             project = config.gateway.gcp_project or os.environ.get("GOOGLE_CLOUD_PROJECT") or ""
@@ -207,6 +206,12 @@ class GeminiInteractionsBackend:
                 raise RuntimeError(
                     "provider='vertex_ai' requires models.gateway.gcp_project or GOOGLE_CLOUD_PROJECT."
                 )
+            try:
+                from google import genai  # Deferred import so dry-run & zero-LLM modes need no SDK
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Google GenAI SDK not installed. Install with: pip install 'stratashift[gemini]'"
+                ) from exc
             self._client = genai.Client(vertexai=True, project=project, location=location)
             return
 
@@ -216,6 +221,12 @@ class GeminiInteractionsBackend:
                 f"Missing Gemini API key. Set {config.api_key_env} (or GOOGLE_API_KEY), "
                 "or pass --dry-run to execute locally with the deterministic offline backend."
             )
+        try:
+            from google import genai  # Deferred import so dry-run & zero-LLM modes need no SDK
+        except ImportError as exc:
+            raise RuntimeError(
+                "Google GenAI SDK not installed. Install with: pip install 'stratashift[gemini]'"
+            ) from exc
         self._client = genai.Client(api_key=api_key)
 
     async def _create_interaction(self, **kwargs: Any) -> Any:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -371,10 +372,15 @@ def test_azure_openai_aws_bedrock_and_vertex_ai_presets(monkeypatch: pytest.Monk
     assert br_resp.tool_calls_executed == 1
     assert br_resp.input_tokens == 35
 
-    # 3c. Vertex AI validation & probe auto-detection of Azure OpenAI
+    # 3c. Vertex AI validation (must raise RuntimeError even when optional google-genai is absent)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.setitem(sys.modules, "google", None)
     with pytest.raises(RuntimeError, match="gcp_project or GOOGLE_CLOUD_PROJECT"):
         create_backend(ModelConfig(gateway=GatewayConfig(provider="vertex_ai")))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="Missing Gemini API key"):
+        create_backend(ModelConfig())
 
     monkeypatch.delenv("ENTERPRISE_AI_GATEWAY_URL", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
