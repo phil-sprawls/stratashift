@@ -23,6 +23,7 @@ from stratashift.governance import (
     TableCutoverRegistry,
     build_orchestration_bridge,
     generate_compliance_dossier,
+    load_ownership_overlay,
     load_runtime_telemetry,
 )
 from stratashift.models import ComplianceFramework, OrchestrationMode
@@ -325,6 +326,23 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["schedule_path", "output_dir"],
         },
     },
+    {
+        "name": "stratashift_generate_uc_grants",
+        "description": (
+            "Emit reviewable, idempotent Unity Catalog GRANT SQL for Azure AD / Entra ID groups mapped "
+            "per cohort in ownership.yaml (never executes grants automatically)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_db": {"type": "string"},
+                "ownership_yaml": {"type": "string"},
+                "out_sql": {"type": "string"},
+                "volumes": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["state_db", "ownership_yaml"],
+        },
+    },
 ]
 
 
@@ -612,6 +630,23 @@ class StrataShiftMCPServer:
                 units=sched_units,
             )
             return bridge_report.model_dump(mode="json")
+
+        if name == "stratashift_generate_uc_grants":
+            store = StateStore(Path(arguments["state_db"]))
+            reg = TableCutoverRegistry(store)
+            overlay = load_ownership_overlay(Path(arguments["ownership_yaml"]))
+            stmts = reg.generate_uc_grants_sql(overlay, volumes=arguments.get("volumes"))
+            out_path = ""
+            if arguments.get("out_sql"):
+                dest = Path(arguments["out_sql"])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text("\n".join(stmts) + "\n", encoding="utf-8")
+                out_path = str(dest)
+            return {
+                "grant_statement_count": sum(1 for s in stmts if s.startswith("GRANT ")),
+                "out_sql": out_path,
+                "statements": stmts,
+            }
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

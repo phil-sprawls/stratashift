@@ -610,6 +610,31 @@ def registry_routing_views(
         )
 
 
+@registry_app.command("grants")
+def registry_grants(
+    ownership: Path = typer.Option(..., "--ownership", exists=True, help="ownership.yaml mapping cohorts to Entra ID / Azure AD groups."),
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True),
+    out_sql: Path = typer.Option(Path("./uc_grants.sql"), "--out", "-o", help="Destination SQL file for Governance PR review."),
+    volumes: list[str] | None = typer.Option(
+        None,
+        "--volume",
+        "-v",
+        help="Optional promoted Unity Catalog Volume path (e.g. /Volumes/cat/sch/vol) to grant READ/WRITE VOLUME. Repeatable.",
+    ),
+) -> None:
+    """Emit reviewable, idempotent Unity Catalog GRANT DDL for Azure AD / Entra ID groups (never auto-executed)."""
+    store = StateStore(state_db)
+    reg = TableCutoverRegistry(store)
+    overlay = load_ownership_overlay(ownership)
+    stmts = reg.generate_uc_grants_sql(overlay, volumes=volumes)
+    out_sql.parent.mkdir(parents=True, exist_ok=True)
+    out_sql.write_text("\n".join(stmts) + "\n", encoding="utf-8")
+    grant_cnt = sum(1 for s in stmts if s.startswith("GRANT "))
+    console.print(
+        f"[green]Generated {grant_cnt} reviewable Unity Catalog Entra ID GRANT statement(s)[/green] -> [bold]{out_sql}[/bold]"
+    )
+
+
 @app.command("actions")
 def actions_cmd(
     source_dir: Path = typer.Argument(..., exists=True, help="Legacy SAS directory to evaluate."),

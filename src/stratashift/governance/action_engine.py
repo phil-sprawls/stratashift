@@ -53,6 +53,18 @@ class CohortOwnership(BaseModel):
     tech_owner: str = ""
     infra_owner: str = ""
     governance_owner: str = ""
+    reader_ad_groups: list[str] = Field(
+        default_factory=list,
+        description="Entra ID / Azure AD groups granted SELECT on this cohort's UC routing views & target tables.",
+    )
+    writer_ad_groups: list[str] = Field(
+        default_factory=list,
+        description="Entra ID / Azure AD groups or Service Principals granted MODIFY/SELECT on target tables.",
+    )
+    volume_ad_groups: list[str] = Field(
+        default_factory=list,
+        description="Entra ID / Azure AD groups granted READ/WRITE VOLUME on promoted UC Volumes replacing network shares.",
+    )
     target_cutoff_date: str = ""
     blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
 
@@ -65,6 +77,8 @@ class OwnershipOverlay(BaseModel):
     default_tech_owner: str = "unassigned-engineering"
     default_infra_owner: str = "platform-infra"
     default_governance_owner: str = "data-governance"
+    default_reader_ad_groups: list[str] = Field(default_factory=list)
+    default_writer_ad_groups: list[str] = Field(default_factory=list)
     cohorts: list[CohortOwnership] = Field(default_factory=list)
 
 
@@ -181,6 +195,32 @@ class LineageActionEngine:
                         labels=["stratashift", "infra", "excel-bridge", f"cohort:{cohort.name}"],
                     )
                 )
+                if net_refs:
+                    vol_groups = cohort.volume_ad_groups or cohort.reader_ad_groups or self.ownership.default_reader_ad_groups
+                    grp_note = f" (Entra ID group(s): {', '.join(vol_groups)})" if vol_groups else ""
+                    actions.append(
+                        ActionItem(
+                            action_id=_deterministic_action_id("OWNER_ONLY_SOURCE_HANDOFF", unit.unit_id),
+                            rule_id="OWNER_ONLY_SOURCE_HANDOFF",
+                            priority=prio,
+                            owner_role="SAS Process Owner",
+                            assignee=cohort.business_owner or self.ownership.default_business_owner,
+                            cohort=cohort.name,
+                            unit_id=unit.unit_id,
+                            wave_index=unit.wave_index,
+                            title=f"[{cohort.name}] Owner-only network drive handoff for {unit.unit_id} ({len(net_refs)} share/drive ref(s))",
+                            description=(
+                                f"Central migration SPs typically cannot read owner-only network drives ({', '.join(f.raw_path for f in net_refs[:3])}). "
+                                f"Process owner chooses: (A) Promote source into a team Unity Catalog Volume{grp_note}, OR "
+                                "(B) Run Individual Databricks Notebook Mode (`notebooks/stratashift_self_service_converter.py`) under your own Entra ID login "
+                                "and bind personal sandbox tables via widget `custom_table_mapping`."
+                            ),
+                            blocking_downstream_count=blast,
+                            downstream_units=downstream,
+                            related_paths=[f.raw_path for f in net_refs],
+                            labels=["stratashift", "owner-handoff", "network-drive", f"cohort:{cohort.name}"],
+                        )
+                    )
 
             # Rule 2: Tier-C statistical/shellout replacement -> Data Science / Platform
             if unit.disposition == MigrationDisposition.TIER_C_REPLACE:
@@ -351,7 +391,32 @@ class LineageActionEngine:
             blast = len(impacted)
             anchor_unit = root.consumer_unit_ids[0] if root.consumer_unit_ids else root.source_id
 
-            if root.acquisition_state in (
+            if root.acquisition_state == RootAcquisitionState.OWNER_ONLY_HANDOFF:
+                prio = ActionPriority.CRITICAL if blast >= 2 else ActionPriority.HIGH
+                actions.append(
+                    ActionItem(
+                        action_id=_deterministic_action_id("OWNER_ONLY_SOURCE_HANDOFF", root.source_id),
+                        rule_id="OWNER_ONLY_SOURCE_HANDOFF",
+                        priority=prio,
+                        owner_role="SAS Process Owner",
+                        assignee=root.owner or self.ownership.default_business_owner,
+                        cohort=root.cohort or self.ownership.default_cohort,
+                        unit_id=anchor_unit,
+                        wave_index=-1,
+                        title=f"[Wave -1] Owner-only source handoff for `{root.source_id}` (feeds {blast} unit(s))",
+                        description=(
+                            f"External/sandbox source `{root.legacy_ref}` ({root.engine.value}) is accessible only by the SAS process owner. "
+                            "Option A: Upload or sync into a governed Unity Catalog Volume/table with Entra ID group grants. "
+                            "Option B: Convert privately using Individual Databricks Notebook Mode under your own Entra ID login "
+                            "with `custom_table_mapping`."
+                        ),
+                        blocking_downstream_count=blast,
+                        downstream_units=impacted,
+                        related_paths=[root.legacy_ref or root.source_id],
+                        labels=["stratashift", "wave-minus-1", "owner-handoff", f"engine:{root.engine.value}"],
+                    )
+                )
+            elif root.acquisition_state in (
                 RootAcquisitionState.NEEDS_ACQUISITION,
                 RootAcquisitionState.UNMAPPED,
             ):

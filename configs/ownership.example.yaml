@@ -7,6 +7,10 @@ default_business_owner: data-program-lead@corp.example
 default_tech_owner: migration-eng@corp.example
 default_infra_owner: cloud-platform-infra@corp.example
 default_governance_owner: enterprise-data-gov@corp.example
+default_reader_ad_groups:
+  - AAD_ENTERPRISE_DATA_READERS
+default_writer_ad_groups:
+  - AAD_STRATASHIFT_MIGRATION_SP
 
 cohorts:
   - name: treasury-rates
@@ -21,6 +25,12 @@ cohorts:
     tech_owner: treasury-data-lead@corp.example
     infra_owner: nas-uc-bridge-ops@corp.example
     governance_owner: finance-risk-gov@corp.example
+    reader_ad_groups:
+      - AAD_TREASURY_ANALYTICS_READ
+    writer_ad_groups:
+      - AAD_TREASURY_ETL_SP
+    volume_ad_groups:
+      - AAD_TREASURY_VOLUME_OPS
     target_cutoff_date: "2027-06-30"
     blackout_windows:
       - name: "Annual Bid-Season Freeze"
@@ -39,4 +49,8 @@ cohorts:
     tech_owner: ml-platform-lead@corp.example
     infra_owner: cloud-platform-infra@corp.example
     governance_owner: model-risk-mgmt@corp.example
+    reader_ad_groups:
+      - AAD_CREDIT_RISK_MODELING_READ
+    writer_ad_groups:
+      - AAD_CREDIT_RISK_ETL_SP
     target_cutoff_date: "2027-09-30"

@@ -436,6 +436,28 @@ class RootSourceCatalog:
                         reason="Temporary Strangler-Fig bridge via SAS-hydrated UC mirror.",
                     )
                 )
+            elif st == RootAcquisitionState.OWNER_ONLY_HANDOFF:
+                msg = (
+                    f"Root source '{entry.source_id}' ({entry.engine.value}) requires SAS process-owner handoff "
+                    "(promote to UC Volume with Entra ID group grants, or run Individual Databricks Notebook Mode)."
+                )
+                if strict:
+                    blocked.append(entry.source_id)
+                    decision = "BLOCKED"
+                else:
+                    warnings.append(msg)
+                    decision = "READY_SAS_BRIDGE"
+                resolutions.append(
+                    RootSourceResolution(
+                        source_id=entry.source_id,
+                        engine=entry.engine,
+                        acquisition_state=st,
+                        decision=decision,
+                        resolved_target=entry.databricks_bronze_table or entry.sas_hydrated_table,
+                        root_parity_passed=entry.root_parity_passed,
+                        reason=msg,
+                    )
+                )
             else:
                 msg = (
                     f"Root source '{entry.source_id}' ({entry.engine.value}) is '{st.value}' — "

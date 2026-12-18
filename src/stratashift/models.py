@@ -139,6 +139,7 @@ class RootAcquisitionState(str, Enum):
     ALREADY_IN_DATABRICKS = "already_in_databricks"
     NEEDS_ACQUISITION = "needs_acquisition"
     BRIDGE_VIA_SAS_HYDRATED = "bridge_via_sas_hydrated"
+    OWNER_ONLY_HANDOFF = "owner_only_handoff"
 
 
 class RootSourceRef(BaseModel):

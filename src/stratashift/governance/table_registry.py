@@ -397,6 +397,96 @@ class TableCutoverRegistry:
             statements.append(sql)
         return statements
 
+    def generate_uc_grants_sql(
+        self,
+        ownership: Any,
+        *,
+        entries: list[TableRegistryEntry] | None = None,
+        volumes: list[str] | None = None,
+    ) -> list[str]:
+        """Generate reviewable, idempotent Unity Catalog GRANT DDL for Azure AD / Entra ID groups.
+
+        Never executes grants automatically—intended for Data Governance PR / Terraform / DBSQL review.
+        """
+        items = entries if entries is not None else self.state.list_table_entries()
+        if not items and not volumes:
+            return []
+
+        cohort_by_name = {c.name.strip().lower(): c for c in getattr(ownership, "cohorts", [])}
+        default_readers: list[str] = list(getattr(ownership, "default_reader_ad_groups", []) or [])
+        default_writers: list[str] = list(getattr(ownership, "default_writer_ad_groups", []) or [])
+
+        def _q_principal(principal: str) -> str:
+            cleaned = principal.strip().replace("`", "").replace(";", "").replace("\n", "")
+            return f"`{cleaned}`"
+
+        cat_grants: set[tuple[str, str]] = set()
+        schema_grants: set[tuple[str, str, str]] = set()
+        obj_statements: list[str] = []
+
+        for entry in items:
+            cohort_obj = cohort_by_name.get((entry.cohort or "").strip().lower())
+            readers = list(getattr(cohort_obj, "reader_ad_groups", []) or []) if cohort_obj else []
+            writers = list(getattr(cohort_obj, "writer_ad_groups", []) or []) if cohort_obj else []
+            if not readers:
+                readers = list(default_readers)
+            if not writers:
+                writers = list(default_writers)
+
+            for grp in readers:
+                p = _q_principal(grp)
+                for fq in (entry.routing_view_name, entry.databricks_target_table):
+                    parts = [s.strip("`") for s in fq.split(".")]
+                    if len(parts) == 3:
+                        cat_grants.add((parts[0], p))
+                        schema_grants.add((parts[0], parts[1], p))
+                obj_statements.append(f"GRANT SELECT ON VIEW {entry.routing_view_name} TO {p};")
+                obj_statements.append(f"GRANT SELECT ON TABLE {entry.databricks_target_table} TO {p};")
+
+            for grp in writers:
+                p = _q_principal(grp)
+                parts = [s.strip("`") for s in entry.databricks_target_table.split(".")]
+                if len(parts) == 3:
+                    cat_grants.add((parts[0], p))
+                    schema_grants.add((parts[0], parts[1], p))
+                obj_statements.append(
+                    f"GRANT MODIFY, SELECT ON TABLE {entry.databricks_target_table} TO {p};"
+                )
+
+        # Optional promoted Unity Catalog Volumes (replacing owner-only network shares)
+        all_vol_groups: list[str] = []
+        for c in getattr(ownership, "cohorts", []):
+            all_vol_groups.extend(getattr(c, "volume_ad_groups", []) or [])
+        if not all_vol_groups:
+            all_vol_groups = list(default_readers)
+        dedup_vol_groups = sorted(set(all_vol_groups))
+
+        for raw_vol in volumes or []:
+            vol_clean = raw_vol.strip().strip("/")
+            if vol_clean.lower().startswith("volumes/"):
+                vol_parts = vol_clean.split("/")[1:4]
+                vol_fqn = ".".join(vol_parts) if len(vol_parts) == 3 else vol_clean
+            else:
+                vol_fqn = vol_clean
+            vparts = [s.strip("`") for s in vol_fqn.split(".")]
+            for grp in dedup_vol_groups:
+                p = _q_principal(grp)
+                if len(vparts) == 3:
+                    cat_grants.add((vparts[0], p))
+                    schema_grants.add((vparts[0], vparts[1], p))
+                obj_statements.append(f"GRANT READ VOLUME, WRITE VOLUME ON VOLUME {vol_fqn} TO {p};")
+
+        stmts: list[str] = [
+            "-- StrataShift Reviewable Unity Catalog Entra ID (Azure AD) Group Grants",
+            "-- Review and apply via Data Governance PR / Terraform / Databricks SQL.",
+        ]
+        for cat, p in sorted(cat_grants):
+            stmts.append(f"GRANT USE CATALOG ON CATALOG `{cat}` TO {p};")
+        for cat, sch, p in sorted(schema_grants):
+            stmts.append(f"GRANT USE SCHEMA ON SCHEMA `{cat}`.`{sch}` TO {p};")
+        stmts.extend(dict.fromkeys(obj_statements))
+        return stmts
+
     def export_yaml(self, destination: Path) -> Path:
         """Persist the full table registry to a version-controllable YAML file."""
         entries = self.state.list_table_entries()
