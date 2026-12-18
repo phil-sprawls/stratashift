@@ -258,7 +258,13 @@ class ForensicPruner:
             lrd_str = t.last_run_date if t else None
             prot_list = sorted(protected_by.get(u.unit_id, set()))
 
-            if u.unit_id in duplicate_of:
+            if t is not None and t.is_regulatory_hold and u.unit_id not in directly_active and not prot_list:
+                decision = PruneDecision.ARCHIVE_REGULATORY_HOLD
+                reason = (
+                    f"Inactive ({runs_12m} runs, last run {lrd_str or 'never'}), but flagged "
+                    f"regulatory_hold=true — archive to cold storage instead of retiring or migrating."
+                )
+            elif u.unit_id in duplicate_of:
                 decision = PruneDecision.RETIRE_DUPLICATE
                 reason = (
                     f"Exact normalized code clone of canonical unit `{duplicate_of[u.unit_id]}` "
@@ -272,12 +278,6 @@ class ForensicPruner:
                 reason = (
                     f"Protected transitive upstream dependency of {len(prot_list)} active unit(s): "
                     f"{', '.join(prot_list[:4])}."
-                )
-            elif t is not None and t.is_regulatory_hold:
-                decision = PruneDecision.ARCHIVE_REGULATORY_HOLD
-                reason = (
-                    f"Inactive ({runs_12m} runs, last run {lrd_str or 'never'}), but flagged "
-                    f"regulatory_hold=true — archive to cold storage instead of migrating."
                 )
             elif (
                 (runs_12m > 0 or (days_ago is not None and days_ago <= self.inactivity_threshold_days))

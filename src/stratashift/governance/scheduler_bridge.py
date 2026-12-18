@@ -40,7 +40,9 @@ from stratashift.models import (
     SchedulerPlatform,
 )
 
+_QUOTED_SAS_FILE_RE = re.compile(r"""["']([^"']+\.(?:sas|egp))["']""", flags=re.IGNORECASE)
 _SAS_FILE_RE = re.compile(r"([A-Za-z0-9_.\-\\/]+\.(?:sas|egp))\b", flags=re.IGNORECASE)
+_XML_DANGEROUS_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", flags=re.IGNORECASE)
 
 _AUTOSYS_DOW_MAP = {
     "su": "SUN",
@@ -62,11 +64,66 @@ def _safe_key(name: str) -> str:
 
 
 def _extract_sas_hint(command: str) -> str:
-    m = _SAS_FILE_RE.search(command or "")
+    txt = command or ""
+    qm = _QUOTED_SAS_FILE_RE.search(txt)
+    if qm:
+        raw = qm.group(1).replace("\\", "/")
+        return raw.rsplit("/", 1)[-1]
+    m = _SAS_FILE_RE.search(txt)
     if not m:
         return ""
     raw = m.group(1).replace("\\", "/")
     return raw.rsplit("/", 1)[-1]
+
+
+def _parse_safe_xml(text: str) -> ET.Element:
+    """Reject XML DOCTYPE/ENTITY declarations (XXE & Billion-Laughs DoS protection)."""
+    if _XML_DANGEROUS_DECL_RE.search(text):
+        raise ValueError("XML DOCTYPE/ENTITY declarations are rejected for security.")
+    return ET.fromstring(text)
+
+
+def _unique_key_map(job_ids: list[str]) -> dict[str, str]:
+    """Map raw scheduler job IDs to collision-free DABs/Airflow task keys."""
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for jid in job_ids:
+        base = _safe_key(jid)
+        cand = base
+        suffix = 2
+        while cand in used:
+            cand = f"{base[:58]}_{suffix}"
+            suffix += 1
+        used.add(cand)
+        mapping[jid] = cand
+    return mapping
+
+
+def _detect_dependency_cycles(jobs: list[SchedulerJob]) -> list[str]:
+    """Return warning messages if the scheduler dependency graph contains any cycles."""
+    adj: dict[str, list[str]] = {j.job_id: list(j.dependencies) for j in jobs}
+    state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+    cycle_nodes: set[str] = set()
+
+    def _dfs(node: str) -> None:
+        state[node] = 1
+        for dep in adj.get(node, []):
+            if dep not in adj:
+                continue
+            st = state.get(dep, 0)
+            if st == 1:
+                cycle_nodes.add(node)
+                cycle_nodes.add(dep)
+            elif st == 0:
+                _dfs(dep)
+        state[node] = 2
+
+    for jid in adj:
+        if state.get(jid, 0) == 0:
+            _dfs(jid)
+    if cycle_nodes:
+        return [f"Circular job dependency cycle detected involving: {', '.join(sorted(cycle_nodes))}."]
+    return []
 
 
 def _to_uc_volume_path(watch_path: str, *, catalog: str, schema: str) -> str:
@@ -119,7 +176,12 @@ def parse_autosys_jil(path: Path, *, project_name: str = "enterprise-migration")
             if jtype_raw in ("BOX", "B")
             else ("file_watcher" if jtype_raw in ("FW", "FT") or "watch_file" in block else "command")
         )
-        cmd = block.get("command", "").strip().strip('"')
+        raw_cmd = block.get("command", "").strip()
+        cmd = (
+            raw_cmd[1:-1]
+            if (len(raw_cmd) >= 2 and raw_cmd[0] == '"' and raw_cmd[-1] == '"' and raw_cmd.count('"') == 2)
+            else raw_cmd
+        )
         cond = block.get("condition", "")
         deps = sorted(
             {
@@ -215,7 +277,7 @@ def parse_autosys_jil(path: Path, *, project_name: str = "enterprise-migration")
 
 def parse_controlm_xml(path: Path, *, project_name: str = "enterprise-migration") -> SchedulerGraph:
     """Parse BMC Control-M XML export (`<DEFTABLE>/<FOLDER>/<JOB>`) into `SchedulerGraph`."""
-    root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
+    root = _parse_safe_xml(path.read_text(encoding="utf-8", errors="replace"))
     jobs: list[SchedulerJob] = []
     calendars: set[str] = set()
     warnings: list[str] = []
@@ -298,7 +360,7 @@ def parse_controlm_xml(path: Path, *, project_name: str = "enterprise-migration"
 
 def parse_windows_task_xml(path: Path, *, project_name: str = "enterprise-migration") -> SchedulerGraph:
     """Parse Windows Task Scheduler XML (`schtasks /Query /XML`) into `SchedulerGraph`."""
-    root = ET.fromstring(path.read_text(encoding="utf-8-sig", errors="replace"))
+    root = _parse_safe_xml(path.read_text(encoding="utf-8-sig", errors="replace"))
     uri = ""
     author = ""
     cmd = ""
@@ -547,19 +609,20 @@ def emit_databricks_dabs_from_schedule(
     for grp_name, grp_jobs in sorted(groups.items()):
         wf_key = _safe_key(grp_name)
         valid_task_ids = {j.job_id for j in grp_jobs}
+        key_map = _unique_key_map([j.job_id for j in grp_jobs])
         tasks: list[dict[str, Any]] = []
         file_arrival_url = ""
 
         for j in grp_jobs:
-            t_key = _safe_key(j.job_id)
+            t_key = key_map[j.job_id]
             deps: list[dict[str, str]] = []
             for d in j.dependencies:
                 if d in fw_by_id and not file_arrival_url:
                     fw = fw_by_id[d].file_watcher
                     if fw:
                         file_arrival_url = fw.uc_volume_path
-                elif d in valid_task_ids:
-                    deps.append({"task_key": _safe_key(d)})
+                elif d in valid_task_ids and d != j.job_id:
+                    deps.append({"task_key": key_map[d]})
 
             script_file = f"../jobs/{j.matched_unit_id or t_key}.py"
             task_entry: dict[str, Any] = {
@@ -718,10 +781,9 @@ def emit_coexistence_wrappers(
         "",
         f"with DAG(dag_id='stratashift_{_safe_key(graph.project_name)}', start_date=datetime(2026, 1, 1), schedule=None, catchup=False) as dag:",
     ]
-    task_vars: dict[str, str] = {}
+    task_vars = _unique_key_map([j.job_id for j in cmd_jobs])
     for j in cmd_jobs:
-        tvar = _safe_key(j.job_id)
-        task_vars[j.job_id] = tvar
+        tvar = task_vars[j.job_id]
         target_name = j.matched_unit_id or tvar
         dag_lines.append(
             f"    {tvar} = DatabricksRunNowOperator(task_id='{tvar}', job_name='[StrataShift] {target_name}', databricks_conn_id='databricks_default')"
@@ -765,6 +827,9 @@ def build_orchestration_bridge(
 ) -> tuple[SchedulerGraph, OrchestrationBridgeReport]:
     """Parse any enterprise schedule export, link SAS units, and emit DABs and/or coexistence assets."""
     graph = parse_schedule(schedule_path, platform=platform, project_name=project_name)
+    cycle_warnings = _detect_dependency_cycles(graph.jobs)
+    if cycle_warnings:
+        graph.warnings.extend(cycle_warnings)
     matched = link_schedule_to_units(graph, units) if units else 0
 
     out_root = Path(output_dir)

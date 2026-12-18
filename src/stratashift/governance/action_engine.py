@@ -808,8 +808,8 @@ def generate_action_board_html(
     root_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "root_source")
     script_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "script")
     table_count = sum(1 for n in lineage_data["nodes"] if n["kind"] == "table")
-    # Safe JSON embedding for <script> tag
-    lineage_json = json.dumps(lineage_data).replace("</", "<\\/")
+    # Safe JSON embedding for <script> tag (blocks </script> and HTML comment breakouts)
+    lineage_json = json.dumps(lineage_data).replace("</", "<\\/").replace("<!--", "<\\!--")
 
     def _opts(vals: list[Any], prefix: str = "") -> str:
         return "".join(

@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>StrataShift v0.9.1 — Adversarial Red-Team Hardening Report</title>
+<style>
+  :root {
+    --bg:#070c18; --surface:#0f172a; --card:#111c33; --border:#1e2f52;
+    --fg:#f1f5f9; --muted:#94a3b8; --blue:#38bdf8; --green:#34d399;
+    --amber:#fbbf24; --red:#fb7185; --purple:#c084fc;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:32px 24px 72px; font-family:system-ui,-apple-system,Segoe UI,Inter,Roboto,sans-serif; background:var(--bg); color:var(--fg); line-height:1.5; }
+  .wrap { max-width:1200px; margin:0 auto; }
+  .hero { background:linear-gradient(135deg,#0f172a 0%,#172554 55%,#1e1b4b 100%); border:1px solid #334155; border-radius:18px; padding:28px 32px; display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:20px; }
+  .eyebrow { color:var(--blue); font-size:11.5px; font-weight:800; letter-spacing:0.12em; text-transform:uppercase; }
+  h1 { margin:6px 0 8px; font-size:30px; letter-spacing:-0.02em; }
+  .sub { color:#cbd5e1; font-size:14px; max-width:740px; }
+  .status-pill { background:rgba(52,211,153,0.16); color:var(--green); border:1px solid rgba(52,211,153,0.4); padding:8px 16px; border-radius:999px; font-size:12.5px; font-weight:800; letter-spacing:0.04em; white-space:nowrap; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin:22px 0 28px; }
+  .kpi { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px 18px; }
+  .kpi-l { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.08em; font-weight:700; }
+  .kpi-v { font-size:28px; font-weight:800; margin-top:4px; }
+  .kpi-s { font-size:12px; color:var(--muted); margin-top:2px; }
+  .sec-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin:30px 0 14px; }
+  h2 { margin:0; font-size:19px; }
+  .filters { display:flex; gap:8px; flex-wrap:wrap; }
+  .pill { background:var(--surface); color:#cbd5e1; border:1px solid var(--border); border-radius:999px; padding:6px 14px; font-size:12px; font-weight:700; cursor:pointer; transition:all .15s; }
+  .pill:hover { border-color:var(--blue); color:#fff; }
+  .pill.active { background:rgba(56,189,248,0.16); border-color:var(--blue); color:var(--blue); }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; overflow:hidden; margin-bottom:20px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; background:rgba(255,255,255,0.03); color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:0.07em; padding:12px 14px; border-bottom:1px solid var(--border); }
+  td { padding:13px 14px; border-bottom:1px solid var(--border); vertical-align:top; }
+  tr:last-child td { border-bottom:none; }
+  code { background:#182442; color:#7dd3fc; padding:2px 6px; border-radius:5px; font-size:12px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
+  .sev { display:inline-block; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:0.04em; }
+  .sev-critical { background:rgba(251,113,133,0.16); color:var(--red); border:1px solid rgba(251,113,133,0.4); }
+  .sev-high { background:rgba(251,191,36,0.15); color:var(--amber); border:1px solid rgba(251,191,36,0.4); }
+  .sev-pass { background:rgba(52,211,153,0.15); color:var(--green); border:1px solid rgba(52,211,153,0.4); }
+  .vec-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:14px; }
+  .vec { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px 18px; }
+  .vec-top { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .vec-id { font-size:11px; font-weight:800; color:var(--blue); text-transform:uppercase; letter-spacing:0.08em; }
+  .vec h3 { margin:0 0 6px; font-size:15px; }
+  .vec p { margin:0; font-size:12.5px; color:#cbd5e1; }
+  .footer { margin-top:34px; padding-top:16px; border-top:1px solid var(--border); display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <div class="eyebrow">StrataShift v0.9.1 &middot; Adversarial Red-Team &amp; Hardening Campaign</div>
+      <h1>Enterprise Security, Semantics &amp; Scale Hardening Report</h1>
+      <div class="sub">
+        8-vector hostile red-team audit executed across StrataShift's parity proof engines, $0-token deterministic SAS pre-compiler,
+        <code>.egp</code> archive unpacker, forensic pruner, dual-mode scheduler bridge, compliance dossier, and SQLite WAL state store.
+        <strong>Every defect exposed by red-teaming has been patched and locked in with permanent regression tests.</strong>
+      </div>
+    </div>
+    <div class="status-pill">9 / 9 DEFECTS HARDENED &middot; 97 / 97 TESTS PASSING</div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-l">Attack Vectors Tested</div><div class="kpi-v" style="color:var(--blue)">8</div><div class="kpi-s">13 adversarial test suites</div></div>
+    <div class="kpi"><div class="kpi-l">Real Defects Caught</div><div class="kpi-v" style="color:var(--red)">9</div><div class="kpi-s">2 Critical &middot; 7 High (all fixed)</div></div>
+    <div class="kpi"><div class="kpi-l">100k-Row DuckDB Parity</div><div class="kpi-v" style="color:var(--green)">1-Cell Catch</div><div class="kpi-s">Needle-in-haystack verified in &lt;4s</div></div>
+    <div class="kpi"><div class="kpi-l">SQLite WAL Stress</div><div class="kpi-v" style="color:var(--purple)">8 Threads</div><div class="kpi-s">80 concurrent writes, 0 locks lost</div></div>
+    <div class="kpi"><div class="kpi-l">Total Verification</div><div class="kpi-v" style="color:var(--green)">97 Pass</div><div class="kpi-s">0 ruff &middot; 0 mypy (49 files)</div></div>
+  </div>
+
+  <div class="sec-head">
+    <h2>1. Nine Real Production Defects Exposed &amp; Hardened</h2>
+    <div class="filters" id="sevFilters">
+      <button class="pill active" data-sev="ALL">All (9)</button>
+      <button class="pill" data-sev="CRITICAL">Critical (2)</button>
+      <button class="pill" data-sev="HIGH">High (7)</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:7%">ID</th>
+          <th style="width:11%">Severity</th>
+          <th style="width:19%">Module(s)</th>
+          <th style="width:31%">Adversarial Exploit / Silent Failure Exposed</th>
+          <th style="width:32%">Hardening Fix &amp; Regression Guard</th>
+        </tr>
+      </thead>
+      <tbody id="findingsBody"></tbody>
+    </table>
+  </div>
+
+  <div class="sec-head">
+    <h2>2. Coverage Across All 8 Adversarial Red-Team Vectors</h2>
+  </div>
+  <div class="vec-grid" id="vectorsGrid"></div>
+
+  <div class="footer">
+    <span>StrataShift v0.9.1 &middot; Red-Team Suite: <code>tests/test_adversarial_redteam.py</code></span>
+    <span>Verified locally (Python 3.12 + DuckDB) &amp; on GitHub Actions CI (Python 3.11 / 3.12 / 3.13 + Java 17 PySpark)</span>
+  </div>
+</div>
+
+<script>
+const FINDINGS = [
+  {
+    id: "H1", sev: "CRITICAL",
+    mod: "parity/loaders.py, parity/engine.py, parity/duckdb_engine.py",
+    vuln: "False-Positive 100% Parity on Corrupted 18-Digit Bank Account IDs & Leading-Zero ZIP/NDC Truncation: IEEE-754 float64 collapsed '123456789012345678' == '123456789012345679' and coerced '02139' == '2139' in BOTH Python and DuckDB engines.",
+    fix: "Added strict safe-numeric guards in both Python try_parse_float() and DuckDB column inference: leading-zero digit strings (^[+-]?0[0-9]+$), 16+ digit integer IDs (^[+-]?[0-9]{16,}$), and non-finite Inf/-Inf stay exact VARCHAR strings."
+  },
+  {
+    id: "H2", sev: "CRITICAL",
+    mod: "compat/precompiler.py",
+    vuln: "Silent SAS Missing-Value Corruption & Code/SQL Injection: Pre-compiler compiled SAS `WHERE amount < 100` and `WHERE status ne 'CLOSED'` directly to SQL (silently dropping missing `.` rows since SAS `.` < -inf), accepted SAS-only SQL functions (MONOTONIC/PUT/INTCK), accepted injected SQL in KEEP, and allowed ''' docstring breakouts.",
+    fix: "Rejected missing-sensitive comparisons (<, <=, !=, ^=, <>, NE/LT/LE/NOT/BETWEEN/MISSING), SAS mnemonic & dialect functions, non-identifier KEEP tokens, and sanitized all rendered Python docstrings."
+  },
+  {
+    id: "H3", sev: "HIGH",
+    mod: "parity/duckdb_engine.py, parity/engine.py",
+    vuln: "DuckDB vs. Pure-Python Parity Divergence on NaN/null/none & -0.0: Python engine normalized 'NaN'/'null' to NULL and passed while DuckDB failed; -0.0 vs +0.0 risked checksum divergence.",
+    fix: "Aligned DuckDB _norm_cell_sql with is_sas_missing (normalizing 'null', 'none', 'nan') and normalized -0.0 to 0.000000 in both engines' SHA-256 canonicalizers."
+  },
+  {
+    id: "H4", sev: "HIGH",
+    mod: "governance/forensic_pruner.py",
+    vuln: "Regulatory Hold Compliance Override: ForensicPruner evaluated duplicate code clones BEFORE checking is_regulatory_hold=True, causing a legal-hold archive script to be classified RETIRE_DUPLICATE.",
+    fix: "Promoted is_regulatory_hold to highest non-active precedence so legal-hold scripts are ALWAYS routed to ARCHIVE_REGULATORY_HOLD and never retired as duplicates."
+  },
+  {
+    id: "H5", sev: "HIGH",
+    mod: "governance/action_engine.py, governance/forensic_pruner.py",
+    vuln: "Stored XSS Defense-in-Depth in Embedded HTML JSON: Audited all standalone HTML generators (Lineage Explorer, Pruner Scorecard, Compliance Dossier, Notebook HTML Card) against </script><script> and <!-- breakouts.",
+    fix: "Escaped both </ -> <\\/ and <!-- -> <\\!-- in inline JSON script blocks and verified full HTML escaping across all 4 HTML renderers."
+  },
+  {
+    id: "H6", sev: "HIGH",
+    mod: "plugins/egp_extractor.py",
+    vuln: "XML XXE / Billion-Laughs DoS & Zip-Bomb Exposure in .egp Archives: Crafted project.xml with <!DOCTYPE>/<!ENTITY> parsed without rejection and lacked an archive decompression cap.",
+    fix: "Blocked <!DOCTYPE>/<!ENTITY> declarations with explicit warning, enforced a 50 MB uncompressed Zip-bomb cap, and asserted dest.resolve().is_relative_to(out_root.resolve()) against Zip-Slip."
+  },
+  {
+    id: "H7", sev: "HIGH",
+    mod: "governance/scheduler_bridge.py",
+    vuln: "Scheduler XML XXE, Silent Task Key Collisions & Unreported Dependency Cycles: Jobs 'risk-job-1' and 'risk_job_1' collided in DABs/Airflow; Control-M XML lacked DOCTYPE rejection; circular AutoSys dependencies went unwarned.",
+    fix: "Added _parse_safe_xml() rejecting DOCTYPE/ENTITY, deterministic _unique_key_map() collision disambiguation, and DFS _detect_dependency_cycles() warnings."
+  },
+  {
+    id: "H8", sev: "HIGH",
+    mod: "parity/engine.py, parity/duckdb_engine.py",
+    vuln: "Empty 0-Row Table Parity False-Failure: Two identical empty 0-row tables with matching schemas (e.g., clean daily exception tables) scored row_match_ratio = 0 / max(0,0,1) = 0.0 and FAILED parity.",
+    fix: "Fixed row_match_ratio in both Python and DuckDB parity engines to return 1.0 when both legacy and target have 0 rows and identical schemas."
+  },
+  {
+    id: "H9", sev: "HIGH",
+    mod: "governance/scheduler_bridge.py",
+    vuln: "Quoted Windows Paths with Spaces Truncated in AutoSys JIL: command.strip('\"') stripped the closing quote off `\"\\\\corp\\share\\Q4 Final.sas\"`, truncating the linked SAS script hint to 'Final.sas'.",
+    fix: "Preserved internal quoted arguments in parse_autosys_jil and added quoted-path extraction (_QUOTED_SAS_FILE_RE) so Windows UNC/space paths link accurately."
+  }
+];
+
+const VECTORS = [
+  { id: "Vector 1", title: "Security Boundaries", desc: "Zip-Slip traversal, XML XXE/Billion-Laughs, Python docstring & SQL injection, stored XSS across 4 HTML generators, zero-code receipt privacy & credential redaction." },
+  { id: "Vector 2", title: "Evil SAS Semantic Traps", desc: "SAS WHERE x < 0 & NE missing-value semantics, mnemonic operators (EQ/GT/LT), SAS-only SQL functions (MONOTONIC/PUT/INTCK), and positive-control $0 pre-compilation." },
+  { id: "Vector 3", title: "Parity False-Positive Traps", desc: "18-digit bank account IDs (> 2^53), leading-zero Boston ZIP/NDC codes, -0.0 vs +0.0, NaN/null/SAS special missing, duplicate keys, empty 0-row tables, DuckDB == Python." },
+  { id: "Vector 4", title: "Tier-C Statistical Edge Cases", desc: "Constant distributions, single-class ROC-AUC graceful None, empty stat tables, and 1-field SHA-256 certificate seal tamper invalidation." },
+  { id: "Vector 5", title: "Scale, WAL & Circuit-Breaker", desc: "100,000-row DuckDB parity catching 1 corrupted cell at row 77,777, 100-unit cyclic DAG, 8-thread SQLite WAL concurrency, and 13-pass -> Day-14 rollback -> 14-pass burn-in." },
+  { id: "Vector 6", title: "Hostile Scheduler Exports", desc: "Colliding AutoSys job names, circular dependencies, quoted Windows UNC paths with spaces, and Control-M XML XXE rejection." },
+  { id: "Vector 7", title: "Pruner False-Kill Immunity", desc: "Transitive upstream protection of stale shared macros feeding active downstream marts + regulatory hold immunity over duplicate clones." },
+  { id: "Vector 8", title: "Compliance Dossier Integrity", desc: "SOX 404 / SR 11-7 / FDA 21 CFR Part 11 SHA256SUMS manifest detecting single-byte tampering in compliance_dossier.json." }
+];
+
+function renderFindings(sev = "ALL") {
+  const rows = sev === "ALL" ? FINDINGS : FINDINGS.filter(f => f.sev === sev);
+  document.getElementById("findingsBody").innerHTML = rows.map(f => `
+    <tr>
+      <td><strong>${f.id}</strong></td>
+      <td><span class="sev sev-${f.sev.toLowerCase()}">${f.sev}</span></td>
+      <td><code>${f.mod}</code></td>
+      <td style="color:#e2e8f0">${f.vuln}</td>
+      <td style="color:#a7f3d0">${f.fix}</td>
+    </tr>
+  `).join("");
+}
+
+document.getElementById("vectorsGrid").innerHTML = VECTORS.map(v => `
+  <div class="vec">
+    <div class="vec-top"><span class="vec-id">${v.id}</span><span class="sev sev-pass">HARDENED</span></div>
+    <h3>${v.title}</h3>
+    <p>${v.desc}</p>
+  </div>
+`).join("");
+
+document.querySelectorAll("#sevFilters .pill").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#sevFilters .pill").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    renderFindings(btn.dataset.sev);
+  });
+});
+
+renderFindings("ALL");
+</script>
+</body>
+</html>

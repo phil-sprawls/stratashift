@@ -60,7 +60,10 @@ def _canonical_cell_str(value: Any, *, numeric_precision: int = 6) -> str:
         return "<NULL>"
     num = try_parse_float(value)
     if num is not None:
-        return f"{round(num, numeric_precision):.{numeric_precision}f}"
+        rounded = round(num, numeric_precision)
+        if rounded == 0.0:
+            rounded = 0.0
+        return f"{rounded:.{numeric_precision}f}"
     return str(value)
 
 
@@ -443,7 +446,7 @@ class ParityEngine:
                     matched_rows += 1
 
         max_rows = max(len(leg_rows), len(tgt_rows), 1)
-        row_match_ratio = matched_rows / max_rows
+        row_match_ratio = 1.0 if (len(leg_rows) == 0 and len(tgt_rows) == 0) else (matched_rows / max_rows)
         cell_match_ratio = (
             (total_cells_compared - mismatched_cells) / total_cells_compared
             if total_cells_compared > 0

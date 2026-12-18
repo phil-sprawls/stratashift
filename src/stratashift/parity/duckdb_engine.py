@@ -59,6 +59,7 @@ def _norm_cell_sql(col_ident: str, cfg: ParityConfig) -> str:
         return (
             f"CASE WHEN {base} IS NULL "
             f"OR TRIM({base}) = '' "
+            f"OR LOWER(TRIM({base})) IN ('null', 'none', 'nan') "
             f"OR regexp_matches(TRIM({base}), '^\\.(?:_|[A-Za-z])?$') "
             f"THEN NULL ELSE {base} END"
         )
@@ -129,7 +130,13 @@ def _infer_column_types_and_profiles(
                 COUNT(*) AS total_rows,
                 COUNT(*) FILTER (WHERE {qc} IS NULL) AS null_cnt,
                 COUNT(*) FILTER (WHERE {qc} IS NOT NULL) AS non_null_cnt,
-                COUNT(*) FILTER (WHERE {qc} IS NOT NULL AND TRY_CAST({qc} AS DOUBLE) IS NOT NULL) AS num_cnt,
+                COUNT(*) FILTER (
+                    WHERE {qc} IS NOT NULL
+                    AND TRY_CAST({qc} AS DOUBLE) IS NOT NULL
+                    AND isfinite(TRY_CAST({qc} AS DOUBLE))
+                    AND NOT regexp_matches(TRIM({qc}), '^[+-]?0[0-9]+$')
+                    AND NOT regexp_matches(TRIM({qc}), '^[+-]?[0-9]{{16,}}$')
+                ) AS num_cnt,
                 COUNT(*) FILTER (
                     WHERE {qc} IS NOT NULL
                     AND regexp_matches(TRIM({qc}), '^\\d{{4}}-\\d{{2}}-\\d{{2}}(?:[T ]\\d{{2}}:\\d{{2}}:\\d{{2}})?')
@@ -170,6 +177,7 @@ def _canonical_col_sql(col: str, col_type: str) -> str:
     if col_type == "numeric":
         return (
             f"CASE WHEN {qc} IS NULL THEN '<NULL>' "
+            f"WHEN ABS(ROUND(TRY_CAST({qc} AS DOUBLE), 6)) = 0 THEN '0.000000' "
             f"ELSE printf('%.6f', ROUND(TRY_CAST({qc} AS DOUBLE), 6)) END"
         )
     return f"COALESCE({qc}, '<NULL>')"
@@ -545,7 +553,7 @@ def compare_files_duckdb(
                 matched_rows = max(0, paired_rows - diff_row_cnt)
 
         max_rows = max(leg_row_count, tgt_row_count, 1)
-        row_match_ratio = matched_rows / max_rows
+        row_match_ratio = 1.0 if (leg_row_count == 0 and tgt_row_count == 0) else (matched_rows / max_rows)
         cell_match_ratio = (
             (total_cells_compared - mismatched_cells) / total_cells_compared
             if total_cells_compared > 0

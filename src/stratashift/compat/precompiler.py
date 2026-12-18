@@ -70,9 +70,31 @@ def _short_name(ds: str) -> str:
     return ds.strip().strip("`").split(".")[-1].lower()
 
 
+def _safe_doc_label(text: str) -> str:
+    """Sanitize any file path/label before embedding into a generated Python docstring."""
+    cleaned = text.replace("\\", "/").replace("\r", " ").replace("\n", " ")
+    return cleaned.replace('"""', "").replace("'''", "").replace("`", "'").strip()
+
+
+_SAS_DIALECT_SQL_RE = re.compile(
+    r"\b(?:CALCULATED|MONOTONIC|PUT|INPUT|INTCK|INTNX|COMPRESS|SCAN|SUBSTR|CATX|CATS|CATQ|TODAY|DATEPART|MDY|OUTER\s+UNION|CORR|EQ|NE|GT|LT|GE|LE)\b|&[A-Za-z_]",
+    flags=re.IGNORECASE,
+)
+
+# In SAS, missing `.` sorts below -infinity, so `<`, `<=`, `!=`, `^=`, `<>`, `NE`, `LT`, `LE`, `NOT`
+# INCLUDE missing rows in SAS whereas SQL silently drops NULLs! Hand off to LLM for explicit NULL guards.
+_SAS_MISSING_SENSITIVE_WHERE_RE = re.compile(
+    r"<=|<>|!=|\^=|(?<!-)<|\b(?:NE|LT|LE|EQ|GT|GE|NOT|BETWEEN|CONTAINS|MISSING)\b|&[A-Za-z_]",
+    flags=re.IGNORECASE,
+)
+
+_SAFE_COL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 def _render_format_library(unit: MigrationUnit, fmt_maps: dict[str, dict[str, str]]) -> str:
+    safe_src = _safe_doc_label(unit.source_path)
     lines = [
-        f'"""Deterministically pre-compiled SAS PROC FORMAT library from `{unit.source_path}`."""',
+        f'"""Deterministically pre-compiled SAS PROC FORMAT library from `{safe_src}`."""',
         "",
         "from __future__ import annotations",
         "",
@@ -123,8 +145,9 @@ def _render_proc_sort(
     out_short = _short_name(out_ds)
     order_cols_repr = [(col, desc) for col, desc in by_specs]
     by_names = [col for col, _ in by_specs]
+    safe_src = _safe_doc_label(unit.source_path)
 
-    return f'''"""Deterministically pre-compiled SAS PROC SORT from `{unit.source_path}` ($0 LLM tokens)."""
+    return f'''"""Deterministically pre-compiled SAS PROC SORT from `{safe_src}` ($0 LLM tokens)."""
 
 from __future__ import annotations
 
@@ -223,7 +246,8 @@ def _render_proc_sql(
 ) -> str:
     """Compile pure `PROC SQL; CREATE TABLE out AS SELECT ...; QUIT;` to Spark SQL + DuckDB."""
     serialized = [(out_ds, _short_name(out_ds), sql_select, refs) for out_ds, sql_select, refs in queries]
-    return f'''"""Deterministically pre-compiled SAS PROC SQL from `{unit.source_path}` ($0 LLM tokens)."""
+    safe_src = _safe_doc_label(unit.source_path)
+    return f'''"""Deterministically pre-compiled SAS PROC SQL from `{safe_src}` ($0 LLM tokens)."""
 
 from __future__ import annotations
 
@@ -423,8 +447,8 @@ class SASDeterministicPrecompiler:
                     break
                 out_ds = cm.group(1).lower()
                 sel_sql = cm.group(2).strip()
-                # Reject SAS-specific CALCULATED or macro refs inside SQL so LLM handles them
-                if re.search(r"\bCALCULATED\b|&[A-Za-z_]", sel_sql, flags=re.IGNORECASE):
+                # Reject SAS-specific functions, mnemonic operators, CALCULATED, or macro refs inside SQL
+                if _SAS_DIALECT_SQL_RE.search(sel_sql):
                     queries = []
                     break
                 refs = sorted(
@@ -474,11 +498,18 @@ class SASDeterministicPrecompiler:
                 if re.match(r"^WHERE\s+", st, flags=re.IGNORECASE):
                     where_clauses.append(re.sub(r"^WHERE\s+", "", st, flags=re.IGNORECASE).strip())
                 elif re.match(r"^KEEP\s+", st, flags=re.IGNORECASE):
-                    keep_cols.extend(re.split(r"\s+", re.sub(r"^KEEP\s+", "", st, flags=re.IGNORECASE).strip()))
+                    raw_cols = [c for c in re.split(r"\s+", re.sub(r"^KEEP\s+", "", st, flags=re.IGNORECASE).strip()) if c]
+                    if not raw_cols or not all(_SAFE_COL_IDENT_RE.match(c) for c in raw_cols):
+                        clean_subset = False
+                        break
+                    keep_cols.extend(raw_cols)
                 else:
                     clean_subset = False
                     break
-            if clean_subset and not any(re.search(r"&[A-Za-z_]|\bMISSING\s*\(", w, flags=re.IGNORECASE) for w in where_clauses):
+            if clean_subset and not any(
+                _SAS_MISSING_SENSITIVE_WHERE_RE.search(w) or _SAS_DIALECT_SQL_RE.search(w)
+                for w in where_clauses
+            ):
                 sel_cols = ", ".join(keep_cols) if keep_cols else "*"
                 where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
                 sel_sql = f"SELECT {sel_cols} FROM {in_ds}{where_sql}"

@@ -12,6 +12,10 @@ from typing import Any
 
 # SAS numeric special missing tokens: '.', '._', '.A' through '.Z'
 _SAS_MISSING_RE = re.compile(r"^\.(?:_|[A-Za-z])?$")
+# Leading-zero identifier strings (ZIP codes like "02139", NDCs, padded account IDs)
+_LEADING_ZERO_ID_RE = re.compile(r"^[+-]?0\d+$")
+# High-precision 16+ digit integer IDs that lose precision in IEEE-754 float64 (> 2^53)
+_LONG_INT_ID_RE = re.compile(r"^[+-]?\d{16,}$")
 
 
 @dataclass(slots=True)
@@ -55,15 +59,22 @@ def normalize_cell(
 def try_parse_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return None if math.isnan(float(value)) else float(value)
+    if isinstance(value, int):
+        # Preserve exact equality for integers exceeding IEEE-754 float64 safe integer range (2^53)
+        if abs(value) >= 9_007_199_254_740_992:
+            return None
+        return float(value)
+    if isinstance(value, float):
+        return None if not math.isfinite(value) else (0.0 if value == 0.0 else value)
     if isinstance(value, str):
         s = value.strip()
-        if not s:
+        if not s or _LEADING_ZERO_ID_RE.match(s) or _LONG_INT_ID_RE.match(s):
             return None
         try:
             f = float(s)
-            return None if math.isnan(f) else f
+            if not math.isfinite(f):
+                return None
+            return 0.0 if f == 0.0 else f
         except ValueError:
             return None
     return None
