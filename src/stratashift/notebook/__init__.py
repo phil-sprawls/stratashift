@@ -13,6 +13,7 @@ from stratashift.notebook.session import (
     convert_egp,
     convert_sas,
     detect_databricks_notebook_context,
+    parse_user_table_mapping,
     publish_self_service_receipt,
     resolve_uc_tables_readonly,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "convert_egp",
     "convert_sas",
     "detect_databricks_notebook_context",
+    "parse_user_table_mapping",
     "publish_self_service_receipt",
     "render_databricks_notebook_source",
     "render_ipynb_json",

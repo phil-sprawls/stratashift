@@ -25,6 +25,7 @@ from stratashift.notebook import (
     convert_egp,
     convert_sas,
     detect_databricks_notebook_context,
+    parse_user_table_mapping,
 )
 from stratashift.plugins.egp_extractor import extract_egp
 from stratashift.state import StateStore
@@ -374,3 +375,56 @@ def test_egp_cli_and_mcp_notebook_convert_roundtrip(tmp_path: Path) -> None:
     )
     assert mcp_res["converted_count"] == 3
     assert all(item["compiled_deterministically"] for item in mcp_res["results"])
+
+
+def test_user_custom_table_mapping_formats_cli_and_mcp(tmp_path: Path) -> None:
+    # 1. Inline k=v pairs, inline JSON, YAML file, and CSV file
+    assert parse_user_table_mapping("bronze.a=cat.s.a, silver.b=cat.s.b") == {
+        "bronze.a": "cat.s.a",
+        "silver.b": "cat.s.b",
+    }
+    assert parse_user_table_mapping('{"bronze.x": "prod.raw.x"}') == {"bronze.x": "prod.raw.x"}
+
+    ymap = tmp_path / "my_tables.yaml"
+    ymap.write_text("table_mapping:\n  bronze.dept_rates: dept.ref.rates\n", encoding="utf-8")
+    assert parse_user_table_mapping(ymap) == {"bronze.dept_rates": "dept.ref.rates"}
+
+    cmap = tmp_path / "my_tables.csv"
+    cmap.write_text("legacy_table,uc_table\nbronze.local_adj,dept.sandbox.local_adj\n", encoding="utf-8")
+    assert parse_user_table_mapping(cmap) == {"bronze.local_adj": "dept.sandbox.local_adj"}
+
+    # 2. End-to-end CLI `--table-map` + MCP `table_mapping` override for unmapped source tables
+    sas_f = tmp_path / "my_unmapped.sas"
+    sas_f.write_text("proc sort data=bronze.dept_rates out=silver.sorted_rates nodupkey; by ccy; run;\n", encoding="utf-8")
+
+    runner = CliRunner(env={"COLUMNS": "240"})
+    out_cli = tmp_path / "cli_custom_map"
+    r = runner.invoke(
+        app,
+        [
+            "notebook",
+            "convert",
+            str(sas_f),
+            "--out-dir",
+            str(out_cli),
+            "--table-map",
+            str(ymap),
+        ],
+    )
+    assert r.exit_code == 0, r.stdout
+    nb_txt = (out_cli / "my_unmapped_notebook.py").read_text(encoding="utf-8")
+    assert "dept.ref.rates" in nb_txt
+
+    mcp = StrataShiftMCPServer()
+    m_res = mcp.handle_tool_call(
+        "stratashift_notebook_convert",
+        {
+            "source_path": str(sas_f),
+            "table_mapping": "bronze.dept_rates=dept.custom.rates_live",
+        },
+    )
+    assert m_res["results"][0]["resolved_uc_tables"]["bronze.dept_rates"] == "dept.custom.rates_live"
+
+    # 3. Starter Databricks notebook exposes `custom_table_mapping` widget
+    starter = Path(__file__).resolve().parents[1] / "notebooks" / "stratashift_self_service_converter.py"
+    assert "custom_table_mapping" in starter.read_text(encoding="utf-8")

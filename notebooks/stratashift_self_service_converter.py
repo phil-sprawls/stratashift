@@ -24,15 +24,20 @@ dbutils.widgets.text("inputs_dir", "", "5. (Optional) Sample inputs folder for i
 dbutils.widgets.text("baseline_dir", "", "6. (Optional) SAS baseline outputs folder for inline parity")
 dbutils.widgets.text("central_state_db", "", "7. (Optional) Read-only central state.db for UC auto-binding")
 dbutils.widgets.text("sources_yaml", "", "8. (Optional) Read-only sources.yaml for UC auto-binding")
-dbutils.widgets.text("fmapi_endpoint", "databricks-meta-llama-3-3-70b-instruct", "9. Databricks FMAPI serving endpoint")
-dbutils.widgets.dropdown("publish_metadata_receipt", "false", ["false", "true"], "10. Opt-in: Log zero-code receipt?")
-dbutils.widgets.text("receipt_destination", "", "11. (If opt-in) Shared receipt .jsonl or state.db path")
+dbutils.widgets.text(
+    "custom_table_mapping",
+    "",
+    "9. (Optional) Custom source tables (legacy.tbl=cat.sch.tbl, ... or .yaml/.json/.csv path)",
+)
+dbutils.widgets.text("fmapi_endpoint", "databricks-meta-llama-3-3-70b-instruct", "10. Databricks FMAPI serving endpoint")
+dbutils.widgets.dropdown("publish_metadata_receipt", "false", ["false", "true"], "11. Opt-in: Log zero-code receipt?")
+dbutils.widgets.text("receipt_destination", "", "12. (If opt-in) Shared receipt .jsonl or state.db path")
 
 # COMMAND ----------
 
 from pathlib import Path
 
-from stratashift.notebook import SelfServiceSession
+from stratashift.notebook import SelfServiceSession, parse_user_table_mapping
 
 input_path = Path(dbutils.widgets.get("input_path").strip())
 output_dir = Path(dbutils.widgets.get("output_dir").strip())
@@ -42,6 +47,7 @@ inputs_dir = Path(dbutils.widgets.get("inputs_dir").strip()) if dbutils.widgets.
 baseline_dir = Path(dbutils.widgets.get("baseline_dir").strip()) if dbutils.widgets.get("baseline_dir").strip() else None
 central_state_db = Path(dbutils.widgets.get("central_state_db").strip()) if dbutils.widgets.get("central_state_db").strip() else None
 sources_yaml = Path(dbutils.widgets.get("sources_yaml").strip()) if dbutils.widgets.get("sources_yaml").strip() else None
+custom_table_mapping = parse_user_table_mapping(dbutils.widgets.get("custom_table_mapping"))
 fmapi_endpoint = dbutils.widgets.get("fmapi_endpoint").strip() or None
 opt_in = dbutils.widgets.get("publish_metadata_receipt").strip().lower() == "true"
 receipt_dest = (
@@ -55,6 +61,7 @@ session = SelfServiceSession(
     schema=schema,
     central_state_db=central_state_db,
     sources_yaml=sources_yaml,
+    table_mapping=custom_table_mapping,
     fmapi_endpoint=fmapi_endpoint,
     publish_receipt_to=receipt_dest,
     auto_display=True,

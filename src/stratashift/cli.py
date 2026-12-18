@@ -47,7 +47,7 @@ from stratashift.models import (
     TableCutoverState,
     UnitStatus,
 )
-from stratashift.notebook import SelfServiceSession
+from stratashift.notebook import SelfServiceSession, parse_user_table_mapping
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.spark_parity import execute_spark_parity_uc, generate_spark_parity_sql
 from stratashift.parity.statistical_parity import StatisticalParityConfig, StatisticalParityEngine
@@ -1367,6 +1367,12 @@ def notebook_convert_cmd(
     baseline_dir: Path | None = typer.Option(None, "--baseline-dir", help="Optional SAS baseline outputs folder for inline parity."),
     central_state_db: Path | None = typer.Option(None, "--central-state-db", help="Optional read-only central state.db for UC auto-binding."),
     sources_yaml: Path | None = typer.Option(None, "--sources", help="Optional read-only sources.yaml for UC auto-binding."),
+    table_map: list[str] | None = typer.Option(
+        None,
+        "--table-map",
+        "-t",
+        help="User custom source table mapping (`legacy.tbl=cat.sch.tbl` or path to .yaml/.json/.csv). Repeatable.",
+    ),
     publish_receipt_to: Path | None = typer.Option(None, "--publish-receipt-to", help="Opt-in metadata-only receipt destination (.db or .jsonl)."),
     user_id: str | None = typer.Option(None, "--user-id"),
 ) -> None:
@@ -1376,6 +1382,7 @@ def notebook_convert_cmd(
         schema=schema,
         central_state_db=central_state_db,
         sources_yaml=sources_yaml,
+        table_mapping=parse_user_table_mapping(table_map),
         publish_receipt_to=publish_receipt_to,
         user_id=user_id,
         notebook_format=notebook_format,

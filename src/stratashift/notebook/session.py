@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import csv
 import hashlib
 import importlib.util
 import inspect
@@ -31,6 +32,8 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
+
+import yaml
 
 from stratashift.agents.gateway_runtime import EnterpriseGatewayBackend
 from stratashift.agents.gemini_runtime import (
@@ -160,6 +163,66 @@ def _run_coro_sync(coro: Coroutine[Any, Any, _T]) -> _T:
         return asyncio.run(coro)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coro).result()
+
+
+def parse_user_table_mapping(
+    spec: str | Path | dict[str, str] | list[str] | None,
+) -> dict[str, str]:
+    """Parse user-supplied custom table mappings from inline `k=v` pairs, JSON, or a `.yaml`/`.json`/`.csv` file."""
+    if spec is None:
+        return {}
+    if isinstance(spec, dict):
+        return {str(k).strip().lower(): str(v).strip() for k, v in spec.items() if str(k).strip() and str(v).strip()}
+    if isinstance(spec, list):
+        merged: dict[str, str] = {}
+        for item in spec:
+            merged.update(parse_user_table_mapping(item))
+        return merged
+
+    raw = str(spec).strip()
+    if not raw:
+        return {}
+
+    # 1. File path (.yaml, .yml, .json, .csv)
+    if "\n" not in raw and len(raw) < 260 and Path(raw).is_file():
+        p = Path(raw)
+        suf = p.suffix.lower()
+        if suf == ".csv":
+            out: dict[str, str] = {}
+            with p.open("r", encoding="utf-8-sig", newline="") as fh:
+                reader = csv.DictReader(fh)
+                for row in reader:
+                    norm = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items()}
+                    leg = norm.get("legacy_table") or norm.get("legacy") or norm.get("sas_table") or norm.get("source") or ""
+                    uc = norm.get("uc_table") or norm.get("databricks_table") or norm.get("target") or norm.get("databricks") or ""
+                    if leg and uc:
+                        out[leg.lower()] = uc
+            return out
+        if suf == ".json":
+            loaded = json.loads(p.read_text(encoding="utf-8-sig"))
+            return parse_user_table_mapping(loaded if isinstance(loaded, dict) else {})
+        loaded_yaml = yaml.safe_load(p.read_text(encoding="utf-8-sig")) or {}
+        if isinstance(loaded_yaml, dict):
+            nested = loaded_yaml.get("table_mapping")
+            return parse_user_table_mapping(nested if isinstance(nested, dict) else loaded_yaml)
+        return {}
+
+    # 2. Inline JSON object
+    if raw.startswith("{") and raw.endswith("}"):
+        parsed_json = json.loads(raw)
+        if isinstance(parsed_json, dict):
+            return parse_user_table_mapping(parsed_json)
+
+    # 3. Inline `legacy.tbl=catalog.schema.uc_tbl` pairs separated by comma, semicolon, or newline
+    result: dict[str, str] = {}
+    for token in re.split(r"[,;\n]+", raw):
+        part = token.strip()
+        if not part or "=" not in part:
+            continue
+        left, right = part.split("=", 1)
+        if left.strip() and right.strip():
+            result[left.strip().lower()] = right.strip()
+    return result
 
 
 def resolve_uc_tables_readonly(

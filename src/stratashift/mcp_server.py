@@ -26,7 +26,7 @@ from stratashift.governance import (
     load_runtime_telemetry,
 )
 from stratashift.models import ComplianceFramework, OrchestrationMode
-from stratashift.notebook import SelfServiceSession
+from stratashift.notebook import SelfServiceSession, parse_user_table_mapping
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
 from stratashift.parity.spark_parity import generate_spark_parity_sql
@@ -249,6 +249,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "baseline_dir": {"type": "string"},
                 "central_state_db": {"type": "string"},
                 "sources_yaml": {"type": "string"},
+                "table_mapping": {
+                    "description": "Optional user custom source table mappings (object, inline 'legacy=uc' string, or .yaml/.json/.csv path).",
+                },
                 "publish_receipt_to": {"type": "string"},
                 "user_id": {"type": "string"},
             },
@@ -513,6 +516,7 @@ class StrataShiftMCPServer:
                 schema=str(arguments.get("schema", "default")),
                 central_state_db=Path(arguments["central_state_db"]) if arguments.get("central_state_db") else None,
                 sources_yaml=Path(arguments["sources_yaml"]) if arguments.get("sources_yaml") else None,
+                table_mapping=parse_user_table_mapping(arguments.get("table_mapping")),
                 publish_receipt_to=Path(arguments["publish_receipt_to"]) if arguments.get("publish_receipt_to") else None,
                 user_id=arguments.get("user_id"),
                 notebook_format=nb_fmt,
