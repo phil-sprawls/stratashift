@@ -23,6 +23,7 @@ from stratashift.governance import (
     TableCutoverRegistry,
     build_orchestration_bridge,
     generate_compliance_dossier,
+    generate_uat_pack,
     load_ownership_overlay,
     load_runtime_telemetry,
 )
@@ -343,6 +344,29 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["state_db", "ownership_yaml"],
         },
     },
+    {
+        "name": "stratashift_generate_uat_pack",
+        "description": (
+            "Generate a Process-Owner UAT Sign-Off & Self-Reproducibility Pack (HTML UAT portal with copyable "
+            "Databricks SQL & CLI commands, reproduce_in_databricks.sql, reproduce_local.ps1/.sh, uat_signoff.yaml) "
+            "scoped by owner, cohort, unit, or table."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "state_db": {"type": "string"},
+                "output_dir": {"type": "string"},
+                "ownership_yaml": {"type": "string"},
+                "owner": {"type": "string"},
+                "cohort": {"type": "string"},
+                "unit": {"type": "string"},
+                "table": {"type": "string"},
+                "project_name": {"type": "string"},
+                "catalog": {"type": "string", "default": "enterprise_migration"},
+            },
+            "required": ["state_db", "output_dir"],
+        },
+    },
 ]
 
 
@@ -647,6 +671,22 @@ class StrataShiftMCPServer:
                 "out_sql": out_path,
                 "statements": stmts,
             }
+
+        if name == "stratashift_generate_uat_pack":
+            store = StateStore(Path(arguments["state_db"]))
+            uat_overlay = load_ownership_overlay(Path(arguments["ownership_yaml"])) if arguments.get("ownership_yaml") else None
+            uat_rep = generate_uat_pack(
+                store,
+                output_dir=Path(arguments["output_dir"]),
+                ownership=uat_overlay,
+                owner_filter=arguments.get("owner"),
+                cohort_filter=arguments.get("cohort"),
+                unit_filter=arguments.get("unit"),
+                table_filter=arguments.get("table"),
+                project_name=arguments.get("project_name"),
+                default_catalog=str(arguments.get("catalog", "enterprise_migration")),
+            )
+            return uat_rep.model_dump(mode="json")
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

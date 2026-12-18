@@ -1019,3 +1019,57 @@ class OrchestrationBridgeReport(BaseModel):
     coexistence_dir: str = ""
     generated_files: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Process-Owner UAT Sign-Off & Self-Reproducibility Pack Models
+# ---------------------------------------------------------------------------
+
+
+class UATCertificateEntry(BaseModel):
+    """Process-owner UAT card pairing a sealed parity certificate with runnable reproduction steps."""
+
+    kind: str = Field(description="'deterministic' or 'statistical'")
+    certificate_id: str
+    unit_id: str
+    dataset_name: str
+    proc_family: str = ""
+    cohort: str = "unassigned"
+    owner: str = ""
+    passed: bool
+    overall_score: float = Field(ge=0.0, le=1.0)
+    verified_at: datetime = Field(default_factory=utc_now)
+    legacy_row_count: int = 0
+    target_row_count: int = 0
+    mismatched_cell_count: int = 0
+    waived_cell_count: int = 0
+    sas_source_table: str = ""
+    databricks_target_table: str = ""
+    routing_view_name: str = ""
+    key_columns: list[str] = Field(default_factory=list)
+    compare_columns: list[str] = Field(default_factory=list)
+    numeric_columns: list[str] = Field(default_factory=list)
+    certificate_sha256: str = ""
+    diagnostic_summary: str = ""
+    reproduce_databricks_sql: str = ""
+    reproduce_cli_cmd: str = ""
+    column_profiles: list[dict[str, Any]] = Field(default_factory=list)
+    stat_metrics: list[dict[str, Any]] = Field(default_factory=list)
+    waivers: list[dict[str, Any]] = Field(default_factory=list)
+    diff_samples: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class UATPackReport(BaseModel):
+    """Self-contained Process-Owner UAT Sign-Off & Self-Reproducibility Pack summary."""
+
+    pack_id: str
+    project_name: str
+    scope_label: str
+    generated_at: datetime = Field(default_factory=utc_now)
+    total_certificates: int = 0
+    passed_certificates: int = 0
+    failed_certificates: int = 0
+    waived_certificates: int = 0
+    statistical_certificates: int = 0
+    entries: list[UATCertificateEntry] = Field(default_factory=list)
+    artifacts: dict[str, str] = Field(default_factory=dict)

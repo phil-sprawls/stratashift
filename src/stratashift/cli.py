@@ -32,6 +32,7 @@ from stratashift.governance import (
     generate_action_board_html,
     generate_compliance_dossier,
     generate_prune_html,
+    generate_uat_pack,
     load_ownership_overlay,
     load_runtime_telemetry,
     load_sources_overlay,
@@ -1704,6 +1705,48 @@ def schedule_bridge_cmd(
             f"Coexistence Dir : {report.coexistence_dir or '—'}\n"
             f"Generated Files : {len(report.generated_files)}",
             title=f"StrataShift Orchestration Bridge — {report.project_name}",
+        )
+    )
+
+
+@app.command("uat-pack")
+def uat_pack_cmd(
+    state_db: Path = typer.Option(Path(".stratashift/state.db"), "--state-db", exists=True, help="StrataShift SQLite StateStore."),
+    out_dir: Path = typer.Option(Path("./uat_pack"), "--out-dir", "-o", help="Output folder for the owner-scoped UAT pack."),
+    ownership: Path | None = typer.Option(None, "--ownership", help="Optional ownership.yaml to resolve cohort & owner filters."),
+    owner: str | None = typer.Option(None, "--owner", help="Filter certificates to a specific SAS process owner (email/substring)."),
+    cohort: str | None = typer.Option(None, "--cohort", help="Filter certificates to a specific business cohort."),
+    unit: str | None = typer.Option(None, "--unit", help="Filter certificates to a specific migration unit_id."),
+    table: str | None = typer.Option(None, "--table", help="Filter certificates to a specific dataset/table name."),
+    project_name: str | None = typer.Option(None, "--project", "-p"),
+    catalog: str = typer.Option("enterprise_migration", "--catalog"),
+    waivers: str | None = typer.Option(None, "--waivers", help="Optional parity_waivers.yaml path to embed in CLI reproduction commands."),
+) -> None:
+    """Build an owner-scoped UAT Sign-Off & Self-Reproducibility Pack (HTML + Databricks SQL + CLI scripts + signoff YAML)."""
+    store = StateStore(state_db)
+    overlay = load_ownership_overlay(ownership) if ownership else None
+    rep = generate_uat_pack(
+        store,
+        output_dir=out_dir,
+        ownership=overlay,
+        owner_filter=owner,
+        cohort_filter=cohort,
+        unit_filter=unit,
+        table_filter=table,
+        project_name=project_name,
+        default_catalog=catalog,
+        waivers_file=waivers,
+    )
+    console.print(
+        Panel.fit(
+            f"Scope            : [cyan]{rep.scope_label}[/cyan]\n"
+            f"Certificates     : [bold]{rep.total_certificates}[/bold] "
+            f"(Passed=[green]{rep.passed_certificates}[/green], Drift=[red]{rep.failed_certificates}[/red], Tier-C={rep.statistical_certificates})\n"
+            f"UAT Portal HTML  : {rep.artifacts['html']}\n"
+            f"Databricks SQL   : {rep.artifacts['sql']}\n"
+            f"Local CLI Scripts: {rep.artifacts['ps1']} | {rep.artifacts['sh']}\n"
+            f"Sign-Off YAML    : {rep.artifacts['signoff_yaml']}",
+            title=f"StrataShift Process-Owner UAT Pack ({rep.pack_id})",
         )
     )
 

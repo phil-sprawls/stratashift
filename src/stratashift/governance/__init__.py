@@ -52,6 +52,7 @@ from stratashift.governance.table_registry import (
     TableCutoverRegistry,
     sync_uc_routing_views,
 )
+from stratashift.governance.uat_pack import generate_uat_pack
 
 __all__ = [
     "CohortOwnership",
@@ -76,6 +77,7 @@ __all__ = [
     "generate_action_board_html",
     "generate_compliance_dossier",
     "generate_prune_html",
+    "generate_uat_pack",
     "link_schedule_to_units",
     "load_ownership_overlay",
     "load_runtime_telemetry",
