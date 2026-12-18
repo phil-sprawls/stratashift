@@ -41,6 +41,7 @@ from stratashift.agents.gemini_runtime import (
 )
 from stratashift.compat.precompiler import SASDeterministicPrecompiler
 from stratashift.config import GatewayConfig, ModelConfig, ParityConfig
+from stratashift.encoding import read_legacy_text
 from stratashift.governance.root_sources import load_sources_overlay
 from stratashift.models import (
     MigrationUnit,
@@ -374,7 +375,9 @@ class SelfServiceSession:
         self._precompiler = SASDeterministicPrecompiler(catalog=catalog, default_schema=schema)
 
     def _resolve_backend(self) -> tuple[AgentBackend | None, str]:
-        if not self.allow_llm:
+        from stratashift.security import is_offline_only_enforced
+
+        if not self.allow_llm or is_offline_only_enforced():
             return None, "none"
         if self.llm_backend is not None:
             return self.llm_backend, type(self.llm_backend).__name__
@@ -406,13 +409,16 @@ class SelfServiceSession:
         sas_code: str,
         resolved_uc: dict[str, str],
     ) -> str:
+        from stratashift.security import scrub_outbound_text
+
+        safe_sas = scrub_outbound_text(sas_code, redact_pii=True).scrubbed_text
         prompt = (
             f"Convert SAS script `{unit.source_path}` into PySpark (`run_databricks`) + local DuckDB/Python (`run_local`).\n\n"
             f"Target catalog: `{self.catalog}`, schema: `{self.schema}`.\n"
             f"Auto-bound Unity Catalog tables (MUST use these exact FQNs in `run_databricks`):\n"
             f"{json.dumps(resolved_uc, indent=2)}\n\n"
             f"Detected SAS semantic hazards: {[f'{h.code}: {h.mitigation_hint}' for h in unit.hazards]}\n\n"
-            f"```sas\n{sas_code}\n```"
+            f"```sas\n{safe_sas}\n```"
         )
         model_name = (
             self.fmapi_endpoint
@@ -459,7 +465,7 @@ class SelfServiceSession:
             tmp_root = Path(tmp_str)
             if is_path:
                 src_file = Path(sas_code_or_path)
-                sas_code = src_file.read_text(encoding="utf-8", errors="replace")
+                sas_code = read_legacy_text(src_file)
                 effective_name = source_name or src_file.name
                 source_kind = "sas_file"
                 discover_root = src_file.parent

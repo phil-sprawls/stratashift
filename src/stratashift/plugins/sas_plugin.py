@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from stratashift.encoding import decode_legacy_bytes, read_legacy_text
 from stratashift.models import (
     ExternalFileRef,
     HazardSeverity,
@@ -184,7 +185,7 @@ class SASSourcePlugin(SourcePlugin):
             sas_entries = [n for n in zf.namelist() if n.lower().endswith(".sas")]
             if sas_entries:
                 for entry in sorted(sas_entries):
-                    code_text = zf.read(entry).decode("utf-8", errors="replace")
+                    code_text = decode_legacy_bytes(zf.read(entry))
                     virtual_rel = f"{rel_egp}::{entry}"
                     extracted_units.append(
                         self.analyze_source_text(
@@ -220,7 +221,7 @@ class SASSourcePlugin(SourcePlugin):
         return extracted_units
 
     def analyze_file(self, root: Path, file_path: Path) -> MigrationUnit:
-        raw_text = file_path.read_text(encoding="utf-8", errors="replace")
+        raw_text = read_legacy_text(file_path)
         rel_path = str(file_path.relative_to(root)).replace("\\", "/")
 
         # Detect optional companion SAS .log file (same folder or sibling logs/ directory)

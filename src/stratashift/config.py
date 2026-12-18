@@ -154,6 +154,22 @@ class ModelConfig(BaseModel):
         default=False,
         description="Run with deterministic local mock LLM backend (no API calls).",
     )
+    allow_external_llm: bool = Field(
+        default=True,
+        description="Hard Zero-LLM kill-switch. Set False (or STRATASHIFT_OFFLINE_ONLY=1) to block all outbound LLM calls.",
+    )
+    dlp_scrub_prompts: bool = Field(
+        default=True,
+        description="Automatically scrub hardcoded DB passwords, API keys, and credentials before any LLM call.",
+    )
+    dlp_redact_pii: bool = Field(
+        default=True,
+        description="Also scrub SSNs, email addresses, and internal RFC-1918 IPv4 addresses before any LLM call.",
+    )
+    outbound_audit_log: Path | None = Field(
+        default=None,
+        description="Optional metadata-only JSONL ledger path recording every outbound LLM call (or set STRATASHIFT_AUDIT_LOG).",
+    )
 
 
 class SwarmConfig(BaseModel):

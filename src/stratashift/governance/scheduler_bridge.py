@@ -30,6 +30,7 @@ from typing import Any
 
 import yaml
 
+from stratashift.encoding import read_legacy_text
 from stratashift.models import (
     MigrationUnit,
     OrchestrationBridgeReport,
@@ -159,7 +160,7 @@ def _to_quartz_cron(cron_expr: str) -> str:
 
 def parse_autosys_jil(path: Path, *, project_name: str = "enterprise-migration") -> SchedulerGraph:
     """Parse Broadcom AutoSys JIL (`.jil`) definitions into a canonical `SchedulerGraph`."""
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    raw = read_legacy_text(path)
     jobs: list[SchedulerJob] = []
     calendars: set[str] = set()
     warnings: list[str] = []
@@ -277,7 +278,7 @@ def parse_autosys_jil(path: Path, *, project_name: str = "enterprise-migration")
 
 def parse_controlm_xml(path: Path, *, project_name: str = "enterprise-migration") -> SchedulerGraph:
     """Parse BMC Control-M XML export (`<DEFTABLE>/<FOLDER>/<JOB>`) into `SchedulerGraph`."""
-    root = _parse_safe_xml(path.read_text(encoding="utf-8", errors="replace"))
+    root = _parse_safe_xml(read_legacy_text(path))
     jobs: list[SchedulerJob] = []
     calendars: set[str] = set()
     warnings: list[str] = []
@@ -360,7 +361,7 @@ def parse_controlm_xml(path: Path, *, project_name: str = "enterprise-migration"
 
 def parse_windows_task_xml(path: Path, *, project_name: str = "enterprise-migration") -> SchedulerGraph:
     """Parse Windows Task Scheduler XML (`schtasks /Query /XML`) into `SchedulerGraph`."""
-    root = _parse_safe_xml(path.read_text(encoding="utf-8-sig", errors="replace"))
+    root = _parse_safe_xml(read_legacy_text(path))
     uri = ""
     author = ""
     cmd = ""
@@ -407,7 +408,7 @@ def parse_windows_task_xml(path: Path, *, project_name: str = "enterprise-migrat
 def parse_crontab(path: Path, *, project_name: str = "enterprise-migration") -> SchedulerGraph:
     """Parse standard Unix `crontab` lines into `SchedulerGraph`."""
     jobs: list[SchedulerJob] = []
-    for idx, raw_line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+    for idx, raw_line in enumerate(read_legacy_text(path).splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#") or ("=" in line.split()[0] and not line.startswith("@")):
             continue

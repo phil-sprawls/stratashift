@@ -59,7 +59,12 @@ from stratashift.plugins import (
     registry,
 )
 from stratashift.plugins.excel_bridge import generate_excel_bridge_assets
-from stratashift.probe import EnvironmentProber, build_adapted_config, generate_probe_html
+from stratashift.probe import (
+    EnvironmentProber,
+    build_adapted_config,
+    generate_probe_html,
+    run_interactive_probe_wizard,
+)
 from stratashift.reporting import ReportGenerator, generate_discovery_html
 from stratashift.state import StateStore
 
@@ -170,6 +175,11 @@ def discover(
 def migrate(
     config: Path = typer.Option(..., "--config", "-c", exists=True, help="Path to migration YAML config."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Run locally using deterministic mock LLM backend (no API key needed)."),
+    no_llm: bool = typer.Option(
+        False,
+        "--no-llm",
+        help="Hard Zero-LLM kill-switch: blocks all outbound LLM calls (runs deterministic pre-compiler + offline mode only).",
+    ),
     simulate_repair: bool = typer.Option(
         False,
         "--simulate-repair",
@@ -185,6 +195,9 @@ def migrate(
 ) -> None:
     """Run end-to-end wave migration with deterministic 3-tier parity certification."""
     cfg = _load_config(config)
+    if no_llm:
+        cfg.models.allow_external_llm = False
+        cfg.models.dry_run = True
     if dry_run:
         cfg.models.dry_run = True
     if max_workers is not None:
@@ -991,15 +1004,54 @@ def shadow_promote(
 @app.command("probe")
 def probe_cmd(
     offline: bool = typer.Option(False, "--offline", help="Skip remote Databricks/network probes (local toolchain & TLS checks only)."),
+    interactive: bool = typer.Option(False, "--interactive", "-i", help="Guided enterprise setup wizard: prompts for missing AI Gateway / CA / Databricks creds, tests connectivity, and writes ACL-locked .env + adapted YAML."),
     profile: str | None = typer.Option(None, "--profile", help="Optional ~/.databrickscfg profile name."),
     scan_dir: Path | None = typer.Option(None, "--scan-dir", help="Optional workspace directory to scan for scheduler exports & CI/Git config."),
     catalog: str | None = typer.Option(None, "--catalog", help="Override target Unity Catalog name in adapted YAML."),
     project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
     out_config: Path | None = typer.Option(None, "--out-config", help="Write ready-to-run adapted migration YAML."),
+    env_out: Path | None = typer.Option(None, "--env-out", help="Optional .env destination for --interactive (user-ACL protected)."),
     html_out: Path | None = typer.Option(None, "--html-out", help="Write standalone HTML Environment Readiness Report."),
     json_out: Path | None = typer.Option(None, "--json-out", help="Write raw EnvironmentProfile JSON."),
 ) -> None:
     """Probe local & enterprise Databricks/AI/orchestration capabilities and synthesize an adapted migration.yaml."""
+    if interactive:
+        setup = run_interactive_probe_wizard(
+            prompt_fn=lambda msg, default: str(typer.prompt(msg, default=default, show_default=bool(default))),
+            secret_prompt_fn=lambda msg: str(typer.prompt(msg, default="", hide_input=True, show_default=False)),
+            out_config=out_config or Path("migration.adapted.yaml"),
+            env_out=env_out,
+            project_name=project_name,
+            scan_dir=scan_dir,
+            run_live_checks=not offline,
+        )
+        env_profile = setup.profile
+        if setup.connectivity_checks:
+            ctbl = Table(title="Live Pre-Flight Connectivity Checks", header_style="bold cyan")
+            ctbl.add_column("Endpoint")
+            ctbl.add_column("Diagnosis")
+            ctbl.add_column("Details")
+            ctbl.add_column("Remediation")
+            for c in setup.connectivity_checks:
+                st = f"[green]{c.diagnosis}[/green]" if c.ok else f"[bold red]{c.diagnosis}[/bold red]"
+                ctbl.add_row(c.target, st, c.message, c.remediation or "—")
+            console.print(ctbl)
+        console.print(
+            Panel.fit(
+                f"Adapted Config : [green]{setup.config_file}[/green]\n"
+                f"Env File (ACL) : {setup.env_file or 'not written (pass --env-out .env)'}\n"
+                f"LLM Transport  : [bold cyan]{setup.profile.recommended_llm_mode}[/bold cyan]\n"
+                f"DLP Scrubber   : [bold green]ENABLED[/bold green] (secrets + PII redacted before LLM calls)",
+                title="StrataShift Interactive Enterprise Setup Complete",
+            )
+        )
+        if html_out is not None:
+            generate_probe_html(env_profile, html_out, adapted_config_path=setup.config_file)
+        if json_out is not None:
+            json_out.parent.mkdir(parents=True, exist_ok=True)
+            json_out.write_text(env_profile.model_dump_json(indent=2), encoding="utf-8")
+        return
+
     prober = EnvironmentProber(offline=offline, databricks_profile=profile, scan_dir=scan_dir)
     env_profile = prober.probe()
 

@@ -21,6 +21,7 @@ import ast
 import re
 from pathlib import Path
 
+from stratashift.encoding import read_legacy_text
 from stratashift.models import MigrationUnit, PrecompileResult
 
 _UNSUPPORTED_TOKENS: tuple[tuple[str, str], ...] = (
@@ -340,7 +341,7 @@ class SASDeterministicPrecompiler:
         source = (
             raw_text
             if raw_text is not None
-            else Path(unit.absolute_path).read_text(encoding="utf-8", errors="replace")
+            else read_legacy_text(Path(unit.absolute_path))
         )
         clean = _strip_comments(source)
         fmt_maps = extract_proc_format_maps(source)

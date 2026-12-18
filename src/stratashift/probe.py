@@ -10,12 +10,16 @@ Strictly read-only and transparent: never bypasses proxies, firewalls, or IAM.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import importlib.util
 import os
 import platform
 import shutil
+import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import requests
@@ -911,3 +915,310 @@ def generate_probe_html(
 """
     destination.write_text(doc, encoding="utf-8")
     return destination
+
+
+# ---------------------------------------------------------------------------
+# v0.9.2 Interactive Guided Enterprise Setup & Live Connectivity Pre-Flight
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ConnectivityCheckResult:
+    """Result of a live pre-flight TLS / Proxy / Auth health check against an enterprise endpoint."""
+
+    target: str
+    ok: bool
+    diagnosis: str  # 'OK', 'TLS_CERT_ERROR', 'AUTH_401_403', 'PROXY_OR_DNS_ERROR', 'HTTP_ERROR'
+    status_code: int | None = None
+    message: str = ""
+    remediation: str = ""
+
+
+def check_endpoint_connectivity(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    ca_bundle_path: str | None = None,
+    timeout_seconds: float = 10.0,
+    session: requests.Session | None = None,
+) -> ConnectivityCheckResult:
+    """Execute a live read-only GET pre-flight check with actionable corporate TLS/Proxy/Auth diagnosis."""
+    sess = session or requests.Session()
+    verify: bool | str = (
+        ca_bundle_path
+        or os.environ.get("REQUESTS_CA_BUNDLE")
+        or os.environ.get("SSL_CERT_FILE")
+        or True
+    )
+    try:
+        resp = sess.get(url, headers=headers or {}, timeout=timeout_seconds, verify=verify)
+        if 200 <= resp.status_code < 400:
+            return ConnectivityCheckResult(
+                target=url,
+                ok=True,
+                diagnosis="OK",
+                status_code=resp.status_code,
+                message=f"Endpoint reachable (HTTP {resp.status_code}).",
+            )
+        if resp.status_code in (401, 403):
+            return ConnectivityCheckResult(
+                target=url,
+                ok=False,
+                diagnosis="AUTH_401_403",
+                status_code=resp.status_code,
+                message=f"Authentication/RBAC rejected (HTTP {resp.status_code}).",
+                remediation="Verify token/PAT/OAuth M2M secret, auth header name, and corporate gateway RBAC scopes.",
+            )
+        return ConnectivityCheckResult(
+            target=url,
+            ok=False,
+            diagnosis="HTTP_ERROR",
+            status_code=resp.status_code,
+            message=f"Endpoint returned HTTP {resp.status_code}.",
+            remediation="Confirm base URL path and serving endpoint / gateway route.",
+        )
+    except requests.exceptions.SSLError as exc:
+        return ConnectivityCheckResult(
+            target=url,
+            ok=False,
+            diagnosis="TLS_CERT_ERROR",
+            message=f"TLS certificate verification failed: {exc}",
+            remediation="Set REQUESTS_CA_BUNDLE=/path/to/corp-root-ca.pem (export your corporate proxy root CA).",
+        )
+    except (requests.exceptions.ProxyError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+        return ConnectivityCheckResult(
+            target=url,
+            ok=False,
+            diagnosis="PROXY_OR_DNS_ERROR",
+            message=f"Network/Proxy connection failed: {exc}",
+            remediation="Verify VPN/PrivateLink connectivity, HTTPS_PROXY, and NO_PROXY allowlists.",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ConnectivityCheckResult(
+            target=url,
+            ok=False,
+            diagnosis="HTTP_ERROR",
+            message=f"{type(exc).__name__}: {exc}",
+            remediation="Inspect endpoint URL and network configuration.",
+        )
+
+
+def write_acl_env_file(env_path: Path, entries: dict[str, str]) -> Path:
+    """Write a local `.env` file restricted strictly to the current user (0600 on POSIX, icacls on Windows)."""
+    dest = Path(env_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"{k}={v}" for k, v in entries.items() if v]
+    dest.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    if platform.system() == "Windows":
+        username = os.environ.get("USERNAME") or ""
+        if username:
+            with contextlib.suppress(OSError):
+                subprocess.run(
+                    ["icacls", str(dest), "/inheritance:r", "/grant:r", f"{username}:(R,W)"],
+                    check=False,
+                    capture_output=True,
+                )
+    else:
+        with contextlib.suppress(OSError):
+            os.chmod(dest, 0o600)
+    return dest
+
+
+@dataclass
+class InteractiveSetupResult:
+    """Outcome of running `stratashift probe --interactive` guided enterprise setup."""
+
+    profile: EnvironmentProfile
+    adapted_config: MigrationConfig
+    env_file: Path | None = None
+    config_file: Path | None = None
+    connectivity_checks: list[ConnectivityCheckResult] = field(default_factory=list)
+
+
+def run_interactive_probe_wizard(
+    *,
+    prompt_fn: Callable[[str, str], str],
+    secret_prompt_fn: Callable[[str], str],
+    out_config: Path = Path("migration.adapted.yaml"),
+    env_out: Path | None = Path(".env"),
+    project_name: str = "enterprise-migration",
+    scan_dir: Path | None = None,
+    databricks_config_file: Path | None = None,
+    run_live_checks: bool = True,
+    session: requests.Session | None = None,
+) -> InteractiveSetupResult:
+    """Guided enterprise setup: probes first, asks ONLY for missing tools/gateways, tests connectivity, and saves ACL-locked config."""
+    prober = EnvironmentProber(
+        offline=not run_live_checks,
+        scan_dir=scan_dir,
+        databricks_config_file=databricks_config_file,
+        session=session,
+    )
+    initial = prober.probe()
+
+    env_updates: dict[str, str] = {}
+
+    # 1. Corporate TLS CA bundle (only prompt if not already active)
+    ca_path = initial.detected_ca_bundle or ""
+    if not ca_path:
+        entered_ca = prompt_fn(
+            "Corporate Root CA bundle (.pem) path for SSL inspection (Enter to use system store)",
+            "",
+        ).strip()
+        if entered_ca:
+            ca_path = entered_ca
+            env_updates["REQUESTS_CA_BUNDLE"] = ca_path
+
+    # 2. Databricks workspace host + auth
+    dbx_host = initial.databricks_host or ""
+    dbx_token = ""
+    if not dbx_host:
+        entered_host = prompt_fn(
+            "Databricks workspace URL (e.g. https://adb-xxxx.azuredatabricks.net, Enter to skip)",
+            "",
+        ).strip().rstrip("/")
+        if entered_host:
+            dbx_host = entered_host
+            env_updates["DATABRICKS_HOST"] = dbx_host
+            tok = secret_prompt_fn("Databricks PAT token (hidden, Enter to skip / use OAuth M2M)").strip()
+            if tok:
+                dbx_token = tok
+                env_updates["DATABRICKS_TOKEN"] = tok
+
+    # 3. Corporate AI / LLM transport selection
+    default_llm = initial.recommended_llm_mode if initial.recommended_llm_mode != "mcp_byo_agent" else "zero_llm_mcp"
+    llm_choice = prompt_fn(
+        "Permitted AI transport [databricks_fmapi / enterprise_gateway / azure_openai / aws_bedrock / vertex_ai / gemini_interactions / zero_llm_mcp]",
+        default_llm,
+    ).strip().lower()
+
+    gw_url = ""
+    gw_model = ""
+    gw_token = ""
+    az_ep = ""
+    az_dep = ""
+    az_key = ""
+    aws_region = ""
+    gcp_proj = ""
+
+    if llm_choice == "enterprise_gateway":
+        gw_url = prompt_fn("Enterprise AI Gateway base URL (e.g. https://ai-gateway.corp.internal/v1)", "").strip().rstrip("/")
+        gw_model = prompt_fn("Approved model name on gateway (e.g. claude-opus-5-5 or gpt-4.1)", "gpt-4.1").strip()
+        gw_token = secret_prompt_fn("Enterprise AI Gateway API token (hidden, Enter to skip)").strip()
+        if gw_url:
+            env_updates["ENTERPRISE_AI_GATEWAY_URL"] = gw_url
+        if gw_token:
+            env_updates["ENTERPRISE_AI_GATEWAY_TOKEN"] = gw_token
+    elif llm_choice == "azure_openai":
+        az_ep = prompt_fn("Azure OpenAI endpoint URL (e.g. https://corp.openai.azure.com)", "").strip().rstrip("/")
+        az_dep = prompt_fn("Azure OpenAI deployment name", "gpt-4.1").strip()
+        az_key = secret_prompt_fn("Azure OpenAI API key (hidden, Enter to skip)").strip()
+        if az_ep:
+            env_updates["AZURE_OPENAI_ENDPOINT"] = az_ep
+        if az_dep:
+            env_updates["AZURE_OPENAI_DEPLOYMENT"] = az_dep
+        if az_key:
+            env_updates["AZURE_OPENAI_API_KEY"] = az_key
+    elif llm_choice == "aws_bedrock":
+        aws_region = prompt_fn("AWS Bedrock region", os.environ.get("AWS_REGION") or "us-east-1").strip()
+        env_updates["AWS_REGION"] = aws_region
+    elif llm_choice == "vertex_ai":
+        gcp_proj = prompt_fn("GCP Project ID for Vertex AI (uses ADC)", os.environ.get("GOOGLE_CLOUD_PROJECT") or "").strip()
+        if gcp_proj:
+            env_updates["GOOGLE_CLOUD_PROJECT"] = gcp_proj
+    elif llm_choice == "gemini_interactions":
+        gkey = secret_prompt_fn("GEMINI_API_KEY (hidden, Enter to skip)").strip()
+        if gkey:
+            env_updates["GEMINI_API_KEY"] = gkey
+
+    # 4. Target catalog + DLP / Audit Log posture
+    default_cat = initial.databricks_catalogs[0] if initial.databricks_catalogs else "enterprise_migration"
+    chosen_catalog = prompt_fn("Target Unity Catalog name", default_cat).strip() or default_cat
+    audit_path_str = prompt_fn(
+        "Outbound LLM audit ledger path (metadata-only JSONL, Enter for .stratashift/outbound_audit.jsonl)",
+        ".stratashift/outbound_audit.jsonl",
+    ).strip()
+
+    # 5. Live connectivity pre-flight checks (strictly read-only GET pings)
+    conn_checks: list[ConnectivityCheckResult] = []
+    if run_live_checks:
+        if dbx_host and (dbx_token or os.environ.get("DATABRICKS_TOKEN")):
+            eff_tok = dbx_token or os.environ.get("DATABRICKS_TOKEN", "")
+            conn_checks.append(
+                check_endpoint_connectivity(
+                    f"{dbx_host}/api/2.0/sql/warehouses",
+                    headers={"Authorization": f"Bearer {eff_tok}"},
+                    ca_bundle_path=ca_path or None,
+                    session=session,
+                )
+            )
+        if llm_choice == "enterprise_gateway" and gw_url:
+            hdrs = {"Authorization": f"Bearer {gw_token}"} if gw_token else {}
+            conn_checks.append(
+                check_endpoint_connectivity(
+                    f"{gw_url}/models",
+                    headers=hdrs,
+                    ca_bundle_path=ca_path or None,
+                    session=session,
+                )
+            )
+        elif llm_choice == "azure_openai" and az_ep:
+            hdrs = {"api-key": az_key} if az_key else {}
+            conn_checks.append(
+                check_endpoint_connectivity(
+                    f"{az_ep}/openai/deployments?api-version=2024-10-21",
+                    headers=hdrs,
+                    ca_bundle_path=ca_path or None,
+                    session=session,
+                )
+            )
+
+    # 6. Synthesize final adapted MigrationConfig with DLP & Audit Ledger enabled
+    updated_profile = initial.model_copy(
+        update={
+            "detected_ca_bundle": ca_path or initial.detected_ca_bundle,
+            "databricks_host": dbx_host or initial.databricks_host,
+            "recommended_llm_mode": "mcp_byo_agent" if llm_choice == "zero_llm_mcp" else llm_choice,
+        }
+    )
+    adapted = build_adapted_config(
+        updated_profile,
+        project_name=project_name,
+        catalog_override=chosen_catalog,
+    )
+    adapted.models.dlp_scrub_prompts = True
+    adapted.models.dlp_redact_pii = True
+    if audit_path_str:
+        adapted.models.outbound_audit_log = Path(audit_path_str)
+    if llm_choice == "enterprise_gateway":
+        adapted.models.gateway.base_url = gw_url or adapted.models.gateway.base_url
+        if gw_model:
+            adapted.models.primary_model = gw_model
+            adapted.models.worker_model = gw_model
+    elif llm_choice == "azure_openai":
+        adapted.models.gateway.base_url = az_ep or adapted.models.gateway.base_url
+        if az_dep:
+            adapted.models.gateway.azure_deployment = az_dep
+            adapted.models.primary_model = az_dep
+            adapted.models.worker_model = az_dep
+    elif llm_choice == "aws_bedrock" and aws_region:
+        adapted.models.gateway.aws_region = aws_region
+    elif llm_choice == "vertex_ai" and gcp_proj:
+        adapted.models.gateway.gcp_project = gcp_proj
+    elif llm_choice == "zero_llm_mcp":
+        adapted.models.allow_external_llm = False
+        adapted.models.dry_run = True
+        env_updates["STRATASHIFT_OFFLINE_ONLY"] = "1"
+
+    saved_env: Path | None = None
+    if env_out is not None and env_updates:
+        saved_env = write_acl_env_file(env_out, env_updates)
+
+    adapted.to_yaml(out_config)
+    return InteractiveSetupResult(
+        profile=updated_profile,
+        adapted_config=adapted,
+        env_file=saved_env,
+        config_file=out_config,
+        connectivity_checks=conn_checks,
+    )

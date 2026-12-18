@@ -18,6 +18,7 @@ import zipfile
 from collections import deque
 from pathlib import Path
 
+from stratashift.encoding import decode_legacy_bytes
 from stratashift.models import EGPExtractionResult, EGPProgramNode
 
 _MAX_EGP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB Zip-bomb guard
@@ -201,7 +202,7 @@ def extract_egp(
                                 ):
                                     candidate_members.append(orig)
                             for cand in candidate_members:
-                                raw_code = zf.read(cand).decode("utf-8-sig", errors="replace").strip()
+                                raw_code = decode_legacy_bytes(zf.read(cand)).strip()
                                 if raw_code:
                                     code_text = raw_code
                                     used_zip_members.add(cand)
@@ -230,7 +231,7 @@ def extract_egp(
             if member in used_zip_members:
                 continue
             if member.lower().endswith(".sas"):
-                raw_code = zf.read(member).decode("utf-8-sig", errors="replace").strip()
+                raw_code = decode_legacy_bytes(zf.read(member)).strip()
                 if not raw_code:
                     continue
                 stem = Path(member).stem

@@ -488,31 +488,90 @@ class EnterpriseGatewayBackend:
         max_turns: int = 12,
         context: dict[str, Any] | None = None,
     ) -> AgentResponse:
-        del context
-        tool_list = tools or []
-        if self.gw.provider == "anthropic_gateway":
-            return await self._run_anthropic_gateway(
-                model=model,
-                thinking_level=thinking_level,
-                system_instruction=system_instruction,
-                prompt=prompt,
-                tools=tool_list,
-                max_turns=max_turns,
-            )
-        if self.gw.provider == "aws_bedrock":
-            return await self._run_aws_bedrock(
-                model=model,
-                thinking_level=thinking_level,
-                system_instruction=system_instruction,
-                prompt=prompt,
-                tools=tool_list,
-                max_turns=max_turns,
-            )
-        return await self._run_openai_gateway(
-            model=model,
-            thinking_level=thinking_level,
-            system_instruction=system_instruction,
-            prompt=prompt,
-            tools=tool_list,
-            max_turns=max_turns,
+        import hashlib
+        from pathlib import Path
+
+        from stratashift.security import (
+            OutboundAuditLogger,
+            is_offline_only_enforced,
+            scrub_outbound_text,
         )
+
+        if not self.config.allow_external_llm or is_offline_only_enforced():
+            raise PermissionError(
+                "Outbound LLM call blocked by Zero-LLM kill-switch "
+                "(STRATASHIFT_OFFLINE_ONLY=1 or models.allow_external_llm=False)."
+            )
+
+        redactions = 0
+        redaction_cats: list[str] = []
+        if self.config.dlp_scrub_prompts:
+            sc_p = scrub_outbound_text(prompt, redact_pii=self.config.dlp_redact_pii)
+            sc_s = scrub_outbound_text(system_instruction, redact_pii=self.config.dlp_redact_pii)
+            prompt = sc_p.scrubbed_text
+            system_instruction = sc_s.scrubbed_text
+            redactions = sc_p.redactions_count + sc_s.redactions_count
+            redaction_cats = sorted(set(sc_p.categories_found + sc_s.categories_found))
+
+        role = str((context or {}).get("role", ""))
+        prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        env_audit = (os.environ.get("STRATASHIFT_AUDIT_LOG") or "").strip()
+        audit_path = self.config.outbound_audit_log or (Path(env_audit) if env_audit else None)
+        audit_logger = OutboundAuditLogger(audit_path) if audit_path else None
+
+        tool_list = tools or []
+        try:
+            if self.gw.provider == "anthropic_gateway":
+                resp = await self._run_anthropic_gateway(
+                    model=model,
+                    thinking_level=thinking_level,
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    tools=tool_list,
+                    max_turns=max_turns,
+                )
+            elif self.gw.provider == "aws_bedrock":
+                resp = await self._run_aws_bedrock(
+                    model=model,
+                    thinking_level=thinking_level,
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    tools=tool_list,
+                    max_turns=max_turns,
+                )
+            else:
+                resp = await self._run_openai_gateway(
+                    model=model,
+                    thinking_level=thinking_level,
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    tools=tool_list,
+                    max_turns=max_turns,
+                )
+            if audit_logger is not None:
+                audit_logger.record(
+                    provider=self.gw.provider,
+                    endpoint=self._base_url,
+                    model=resp.model or model,
+                    prompt_sha256=prompt_hash,
+                    redactions_applied=redactions,
+                    redaction_categories=redaction_cats,
+                    input_tokens=resp.input_tokens,
+                    output_tokens=resp.output_tokens,
+                    status="ok",
+                    role=role,
+                )
+            return resp
+        except Exception as exc:
+            if audit_logger is not None:
+                audit_logger.record(
+                    provider=self.gw.provider,
+                    endpoint=self._base_url,
+                    model=model,
+                    prompt_sha256=prompt_hash,
+                    redactions_applied=redactions,
+                    redaction_categories=redaction_cats,
+                    status=f"error:{type(exc).__name__}",
+                    role=role,
+                )
+            raise

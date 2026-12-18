@@ -24,6 +24,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from stratashift.encoding import read_legacy_text
 from stratashift.models import (
     MigrationUnit,
     PruneDecision,
@@ -123,7 +124,7 @@ def _normalized_code_fingerprint(unit: MigrationUnit) -> str:
     """Compute a comment- and whitespace-insensitive SHA-256 clone fingerprint for a SAS script."""
     p = Path(unit.absolute_path)
     if p.is_file():
-        raw = p.read_text(encoding="utf-8", errors="replace")
+        raw = read_legacy_text(p)
     else:
         raw = unit.content_sha256 or unit.unit_id
     # Strip /* ... */ comments and * ...; full-line comments, collapse whitespace, lowercase

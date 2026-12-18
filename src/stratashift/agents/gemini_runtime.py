@@ -11,12 +11,14 @@ and the Interactions API `steps` schema:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from stratashift.config import ModelConfig
@@ -293,7 +295,33 @@ class GeminiInteractionsBackend:
         max_turns: int = 12,
         context: dict[str, Any] | None = None,
     ) -> AgentResponse:
-        del context  # Live backend derives everything from prompt + tools
+        from stratashift.security import (
+            OutboundAuditLogger,
+            is_offline_only_enforced,
+            scrub_outbound_text,
+        )
+
+        if not self.config.allow_external_llm or is_offline_only_enforced():
+            raise PermissionError(
+                "Outbound LLM call blocked by Zero-LLM kill-switch "
+                "(STRATASHIFT_OFFLINE_ONLY=1 or models.allow_external_llm=False)."
+            )
+
+        redactions = 0
+        redaction_cats: list[str] = []
+        if self.config.dlp_scrub_prompts:
+            sc_p = scrub_outbound_text(prompt, redact_pii=self.config.dlp_redact_pii)
+            sc_s = scrub_outbound_text(system_instruction, redact_pii=self.config.dlp_redact_pii)
+            prompt = sc_p.scrubbed_text
+            system_instruction = sc_s.scrubbed_text
+            redactions = sc_p.redactions_count + sc_s.redactions_count
+            redaction_cats = sorted(set(sc_p.categories_found + sc_s.categories_found))
+
+        role = str((context or {}).get("role", ""))
+        prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        env_audit = (os.environ.get("STRATASHIFT_AUDIT_LOG") or "").strip()
+        audit_path = self.config.outbound_audit_log or (Path(env_audit) if env_audit else None)
+        audit_logger = OutboundAuditLogger(audit_path) if audit_path else None
         started = time.perf_counter()
 
         tool_specs = [t.to_interaction_tool() for t in (tools or [])]
@@ -390,6 +418,19 @@ class GeminiInteractionsBackend:
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         output_text = getattr(last_interaction, "output_text", "") or ""
+        if audit_logger is not None:
+            audit_logger.record(
+                provider=self.config.gateway.provider,
+                endpoint=self.config.gateway.gcp_project or "generativelanguage.googleapis.com",
+                model=model,
+                prompt_sha256=prompt_hash,
+                redactions_applied=redactions,
+                redaction_categories=redaction_cats,
+                input_tokens=total_in_tokens,
+                output_tokens=total_out_tokens,
+                status="ok",
+                role=role,
+            )
         return AgentResponse(
             text=output_text,
             model=model,
@@ -408,6 +449,14 @@ def create_backend(config: ModelConfig) -> AgentBackend:
         from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 
         return DryRunDeterministicBackend()
+    from stratashift.security import is_offline_only_enforced
+
+    if not config.allow_external_llm or is_offline_only_enforced():
+        raise PermissionError(
+            "Outbound LLM disabled by Zero-LLM kill-switch "
+            "(STRATASHIFT_OFFLINE_ONLY=1 or models.allow_external_llm=False). "
+            "Pass --dry-run / --no-llm for offline deterministic execution."
+        )
     if config.gateway.provider in (
         "anthropic_gateway",
         "openai_gateway",
