@@ -3,7 +3,8 @@
 [![CI](https://github.com/phil-sprawls/stratashift/actions/workflows/ci.yml/badge.svg)](https://github.com/phil-sprawls/stratashift/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![Version](https://img.shields.io/badge/version-v0.9.2-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
+[![PyPI](https://img.shields.io/pypi/v/stratashift.svg)](https://pypi.org/project/stratashift/)
+[![Version](https://img.shields.io/badge/version-v0.9.3-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
 
 **Open-source, model-agnostic SAS → Databricks Migration Engine, Mixed-Estate Control Plane, and Auditable Data Parity Proof Platform.**
 
@@ -41,10 +42,9 @@ Enterprise SAS-to-Databricks programs rarely fail on simple SQL translation—th
 
 ### 1. Install
 ```bash
-git clone https://github.com/phil-sprawls/stratashift.git
-cd stratashift
-pip install -e ".[parity,sas]"
-# Optional extras: [databricks] (PySpark + SDK), [gemini], [dev]
+pip install "stratashift[parity,sas]"
+# Minimal core CLI (zero optional extras): pip install stratashift
+# Full optional extras: pip install "stratashift[parity,sas,databricks,gemini]"
 ```
 
 ### 2. Guided Enterprise Environment Probe & Auto-Adapter
