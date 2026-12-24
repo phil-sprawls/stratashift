@@ -60,6 +60,7 @@ def test_workspace_toolbelt_security_and_handlers(tmp_path: Path) -> None:
         output_dir=out,
         golden_inputs_dir=inputs,
         golden_baselines_dir=baselines,
+        share_data_samples=True,
     )
 
     # Security: path traversal MUST be blocked
@@ -160,7 +161,7 @@ async def test_gemini_interactions_tool_loop_xhigh_downgrade_and_max_turns() -> 
             )
 
     backend = object.__new__(GeminiInteractionsBackend)
-    backend.config = ModelConfig()
+    backend.config = ModelConfig(gateway=GatewayConfig(provider="gemini_interactions"))
     backend._client = SimpleNamespace(aio=SimpleNamespace(interactions=_FakeInteractions()))
 
     async def _async_echo(msg: str) -> dict[str, str]:
@@ -377,6 +378,7 @@ def run_databricks(spark, catalog="c"): pass
     cfg.swarm.max_hydrogen_repair_attempts = 1
     cfg.swarm.max_neon_escalations = 2
     cfg.swarm.deterministic_precompile = False
+    cfg.databricks.execution_mode = "local_python"
 
     src_plugin = registry.get_source("sas")
     tgt_plugin = registry.get_target("databricks")

@@ -398,6 +398,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "include_mcp": {"type": "boolean", "default": False},
                 "offline_only": {"type": "boolean", "default": True},
+                "dry_run": {"type": "boolean", "default": True, "description": "Default True: preview diffs & admin snippet without writing files."},
             },
             "required": ["target_dir"],
         },
@@ -742,6 +743,7 @@ class StrataShiftMCPServer:
                 catalog=arguments.get("catalog"),
                 legacy_paths=list(arguments.get("legacy_paths") or []),
                 include_mcp=bool(arguments.get("include_mcp", False)),
+                dry_run=bool(arguments.get("dry_run", True)),
             )
             return init_res.model_dump(mode="json")
 

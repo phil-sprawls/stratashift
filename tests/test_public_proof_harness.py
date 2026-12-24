@@ -91,6 +91,7 @@ async def test_hmeq_oracle_and_neon_hydrogen_parity_proof_end_to_end(tmp_path: P
         },
     )
     cfg.models.dry_run = True
+    cfg.databricks.execution_mode = "local_python"
 
     source_plugin = registry.get_source("sas")
     target_plugin = registry.get_target("databricks")

@@ -179,6 +179,7 @@ def test_cli_init_agent_and_mcp_tool(tmp_path: Path) -> None:
             "--legacy-paths",
             "./old_sas_tool,./legacy_diff.py",
             "--mcp",
+            "--apply",
         ],
     )
     assert cli_res.exit_code == 0, cli_res.output
@@ -209,6 +210,7 @@ def test_cli_init_agent_and_mcp_tool(tmp_path: Path) -> None:
             "offline_probe": True,
             "legacy_paths": ["./legacy_v1"],
             "include_mcp": True,
+            "dry_run": False,
         },
     )
     assert out["agent"] == "cursor"

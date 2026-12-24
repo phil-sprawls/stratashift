@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from stratashift.config import ModelConfig
+from stratashift.config import ModelConfig, sanitize_secret
 
 # Pricing approximations (USD per 1M tokens) for telemetry reporting.
 # Neon: $3.00 / 1M input, $15.00 / 1M output (per Gemini 4 Neon docs).
@@ -217,7 +217,7 @@ class GeminiInteractionsBackend:
             self._client = genai.Client(vertexai=True, project=project, location=location)
             return
 
-        api_key = os.environ.get(config.api_key_env) or os.environ.get("GOOGLE_API_KEY")
+        api_key = sanitize_secret(os.environ.get(config.api_key_env) or os.environ.get("GOOGLE_API_KEY"))
         if not api_key:
             raise RuntimeError(
                 f"Missing Gemini API key. Set {config.api_key_env} (or GOOGLE_API_KEY), "
@@ -451,11 +451,12 @@ def create_backend(config: ModelConfig) -> AgentBackend:
         return DryRunDeterministicBackend()
     from stratashift.security import is_offline_only_enforced
 
-    if not config.allow_external_llm or is_offline_only_enforced():
+    if config.gateway.provider == "none" or not config.allow_external_llm or is_offline_only_enforced():
         raise PermissionError(
-            "Outbound LLM disabled by Zero-LLM kill-switch "
-            "(STRATASHIFT_OFFLINE_ONLY=1 or models.allow_external_llm=False). "
-            "Pass --dry-run / --no-llm for offline deterministic execution."
+            "Outbound LLM calls are disabled by default (Zero-LLM kill-switch) until an explicit provider is configured "
+            "(STRATASHIFT_OFFLINE_ONLY=1, models.allow_external_llm=False, or models.gateway.provider='none'). "
+            "Configure `models.gateway.provider` (e.g. 'anthropic_gateway', 'databricks_fmapi', "
+            "'azure_openai', 'aws_bedrock', 'vertex_ai', 'gemini_interactions') or pass --dry-run / --no-llm."
         )
     if config.gateway.provider in (
         "anthropic_gateway",

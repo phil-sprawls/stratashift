@@ -13,12 +13,218 @@ import asyncio
 import json
 import os
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import requests
 
 from stratashift.agents.gemini_runtime import AgentResponse, ToolDefinition
-from stratashift.config import ModelConfig
+from stratashift.config import ModelConfig, sanitize_secret
+
+
+@dataclass
+class _PooledKey:
+    """Tracks rate-limit cooldown and retirement state for one gateway API key env var."""
+
+    env_var: str
+    token: str
+    cooldown_until: float = 0.0
+    count_429: int = 0
+    retired: bool = False
+
+
+class _KeyPool:
+    """Fast-failover API key pool honoring HTTP 429 Retry-After and retiring exhausted keys."""
+
+    def __init__(self, entries: list[tuple[str, str]], *, max_429_before_retire: int = 3) -> None:
+        self._keys: list[_PooledKey] = [
+            _PooledKey(env_var=env, token=tok) for env, tok in entries if tok
+        ]
+        self._max_429 = max(1, max_429_before_retire)
+        self._cursor = 0
+
+    @property
+    def size(self) -> int:
+        return len(self._keys)
+
+    @property
+    def active_keys(self) -> list[_PooledKey]:
+        return [k for k in self._keys if not k.retired]
+
+    def acquire(self) -> tuple[_PooledKey | None, float]:
+        """Return `(selected_key, sleep_seconds_before_use)`.
+
+        Prefers an immediately available (non-retired, non-cooling) key with zero sleep.
+        If all non-retired keys are cooling down, returns the soonest-available key and its wait.
+        """
+        if not self._keys:
+            return None, 0.0
+        alive = [k for k in self._keys if not k.retired]
+        if not alive:
+            raise RuntimeError(
+                "All API keys in models.gateway.token_env_pool were retired after repeated HTTP 429 responses."
+            )
+        now = time.monotonic()
+        n = len(self._keys)
+        for offset in range(n):
+            idx = (self._cursor + offset) % n
+            cand = self._keys[idx]
+            if not cand.retired and cand.cooldown_until <= now:
+                self._cursor = idx
+                return cand, 0.0
+
+        # Every live key is cooling down; choose the earliest one
+        soonest = min(alive, key=lambda k: k.cooldown_until)
+        self._cursor = self._keys.index(soonest)
+        return soonest, max(0.0, soonest.cooldown_until - now)
+
+    def mark_429(self, key: _PooledKey | None, *, retry_after_seconds: float) -> None:
+        """Record a 429 on `key`, rotate cursor to next key, and retire if threshold exceeded."""
+        if key is None:
+            return
+        key.count_429 += 1
+        if key.count_429 >= self._max_429:
+            key.retired = True
+        else:
+            key.cooldown_until = time.monotonic() + max(0.0, retry_after_seconds)
+        if self._keys:
+            self._cursor = (self._keys.index(key) + 1) % len(self._keys)
+
+
+def _parse_retry_after(header_value: str | None, default_delay: float) -> float:
+    if not header_value:
+        return default_delay
+    cleaned = header_value.strip()
+    try:
+        return max(0.0, float(cleaned))
+    except ValueError:
+        return default_delay
+
+
+def _parse_anthropic_sse(resp: Any) -> dict[str, Any]:
+    """Assemble a canonical Anthropic Messages dict from an SSE `stream=True` response."""
+    msg_id = ""
+    input_tokens = 0
+    output_tokens = 0
+    blocks: dict[int, dict[str, Any]] = {}
+    tool_json_bufs: dict[int, list[str]] = {}
+
+    for raw_line in resp.iter_lines(decode_unicode=True):
+        if raw_line is None:
+            continue
+        line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+        line = line.strip()
+        if not line or not line.startswith("data:"):
+            continue
+        payload_str = line[5:].strip()
+        if not payload_str or payload_str == "[DONE]":
+            continue
+        try:
+            evt = json.loads(payload_str)
+        except json.JSONDecodeError:
+            continue
+
+        evt_type = evt.get("type")
+        if evt_type == "message_start":
+            msg = evt.get("message") or {}
+            msg_id = str(msg.get("id") or msg_id)
+            usage = msg.get("usage") or {}
+            input_tokens = int(usage.get("input_tokens", input_tokens))
+            output_tokens = int(usage.get("output_tokens", output_tokens))
+        elif evt_type == "content_block_start":
+            idx = int(evt.get("index", len(blocks)))
+            cb = dict(evt.get("content_block") or {})
+            blocks[idx] = cb
+            if cb.get("type") == "tool_use":
+                tool_json_bufs[idx] = []
+        elif evt_type == "content_block_delta":
+            idx = int(evt.get("index", 0))
+            delta = evt.get("delta") or {}
+            dtype = delta.get("type")
+            blk = blocks.setdefault(idx, {"type": "text", "text": ""})
+            if dtype == "text_delta":
+                blk["text"] = str(blk.get("text", "")) + str(delta.get("text", ""))
+            elif dtype == "thinking_delta":
+                blk["thinking"] = str(blk.get("thinking", "")) + str(delta.get("thinking", ""))
+            elif dtype == "input_json_delta":
+                tool_json_bufs.setdefault(idx, []).append(str(delta.get("partial_json", "")))
+        elif evt_type == "message_delta":
+            usage = evt.get("usage") or {}
+            if "output_tokens" in usage:
+                output_tokens = int(usage["output_tokens"])
+            if "input_tokens" in usage:
+                input_tokens = int(usage["input_tokens"])
+
+    ordered_blocks: list[dict[str, Any]] = []
+    for idx in sorted(blocks.keys()):
+        blk = blocks[idx]
+        if blk.get("type") == "tool_use" and idx in tool_json_bufs:
+            raw_json = "".join(tool_json_bufs[idx]).strip()
+            if raw_json:
+                try:
+                    blk["input"] = json.loads(raw_json)
+                except json.JSONDecodeError:
+                    blk["input"] = {}
+        ordered_blocks.append(blk)
+
+    return {
+        "id": msg_id,
+        "content": ordered_blocks,
+        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+    }
+
+
+def _parse_openai_sse(resp: Any) -> dict[str, Any]:
+    """Assemble a canonical OpenAI Chat Completions dict from an SSE `stream=True` response."""
+    resp_id = ""
+    text_parts: list[str] = []
+    tool_calls_acc: dict[int, dict[str, Any]] = {}
+    usage: dict[str, Any] = {}
+
+    for raw_line in resp.iter_lines(decode_unicode=True):
+        if raw_line is None:
+            continue
+        line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+        line = line.strip()
+        if not line or not line.startswith("data:"):
+            continue
+        payload_str = line[5:].strip()
+        if not payload_str or payload_str == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(payload_str)
+        except json.JSONDecodeError:
+            continue
+
+        resp_id = str(chunk.get("id") or resp_id)
+        if chunk.get("usage"):
+            usage = dict(chunk["usage"])
+        for ch in chunk.get("choices") or []:
+            delta = ch.get("delta") or {}
+            if delta.get("content"):
+                text_parts.append(str(delta["content"]))
+            for tc in delta.get("tool_calls") or []:
+                idx = int(tc.get("index", 0))
+                slot = tool_calls_acc.setdefault(
+                    idx,
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc.get("id"):
+                    slot["id"] = str(tc["id"])
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["function"]["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    slot["function"]["arguments"] += str(fn["arguments"])
+
+    msg: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts)}
+    if tool_calls_acc:
+        msg["tool_calls"] = [tool_calls_acc[i] for i in sorted(tool_calls_acc.keys())]
+    return {
+        "id": resp_id,
+        "choices": [{"message": msg}],
+        "usage": usage,
+    }
 
 # Map StrataShift thinking levels to Anthropic extended thinking budgets
 _THINKING_BUDGETS: dict[str, int] = {
@@ -74,31 +280,74 @@ class EnterpriseGatewayBackend:
                 or "us-east-1"
             )
             resolved_base = resolved_base or f"https://bedrock-runtime.{region}.amazonaws.com"
-        if not resolved_base:
+        if not resolved_base and not self.gw.url_template:
             raise ValueError(
-                "EnterpriseGatewayBackend requires `models.gateway.base_url` to be configured "
-                "(or DATABRICKS_HOST / AZURE_OPENAI_ENDPOINT for cloud presets)."
+                "EnterpriseGatewayBackend requires `models.gateway.base_url` or `models.gateway.url_template` "
+                "to be configured (or DATABRICKS_HOST / AZURE_OPENAI_ENDPOINT for cloud presets)."
             )
-        self._base_url = resolved_base.rstrip("/")
+        self._base_url = (resolved_base or "").rstrip("/")
         self._session = session or requests.Session()
         self._rate_limiter = _AsyncRateLimiter(self.gw.requests_per_minute)
         self._bedrock_client: Any | None = None
+        self._key_pool = self._init_key_pool()
 
-    def _build_headers(self) -> dict[str, str]:
-        token = (
-            os.environ.get(self.gw.token_env)
-            or (os.environ.get("DATABRICKS_TOKEN") if self.gw.provider == "databricks_fmapi" else None)
-            or (os.environ.get("AZURE_OPENAI_API_KEY") if self.gw.provider == "azure_openai" else None)
-            or os.environ.get("ANTHROPIC_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        )
+    def _init_key_pool(self) -> _KeyPool:
+        entries: list[tuple[str, str]] = []
+        if self.gw.token_env_pool:
+            for env_name in self.gw.token_env_pool:
+                tok = sanitize_secret(os.environ.get(env_name))
+                if tok:
+                    entries.append((env_name, tok))
+        else:
+            candidates = [self.gw.token_env]
+            if self.gw.provider == "databricks_fmapi":
+                candidates.append("DATABRICKS_TOKEN")
+            elif self.gw.provider == "azure_openai":
+                candidates.append("AZURE_OPENAI_API_KEY")
+            candidates.extend(["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
+            for env_name in candidates:
+                tok = sanitize_secret(os.environ.get(env_name))
+                if tok:
+                    entries.append((env_name, tok))
+                    break
+        return _KeyPool(entries, max_429_before_retire=self.gw.max_429_before_retire)
+
+    def _resolve_url(
+        self,
+        endpoint: str,
+        *,
+        model: str = "",
+        deployment: str = "",
+    ) -> str:
+        if self.gw.url_template:
+            return self.gw.url_template.format(
+                base_url=self._base_url,
+                model=model,
+                deployment=deployment or model,
+                endpoint=endpoint.lstrip("/"),
+            )
+        return f"{self._base_url}{endpoint}"
+
+    def _build_headers(self, *, token_override: str | None = None) -> dict[str, str]:
+        if token_override is not None:
+            token = sanitize_secret(token_override)
+        else:
+            token = sanitize_secret(
+                os.environ.get(self.gw.token_env)
+                or (os.environ.get("DATABRICKS_TOKEN") if self.gw.provider == "databricks_fmapi" else None)
+                or (os.environ.get("AZURE_OPENAI_API_KEY") if self.gw.provider == "azure_openai" else None)
+                or os.environ.get("ANTHROPIC_API_KEY")
+                or os.environ.get("OPENAI_API_KEY")
+                or ""
+            )
         headers: dict[str, str] = {
             "Content-Type": "application/json",
-            **self.gw.extra_headers,
+            **{k: sanitize_secret(v) for k, v in self.gw.extra_headers.items()},
         }
         if token:
-            if self.gw.provider == "azure_openai" and self.gw.auth_header_name == "Authorization":
+            if self.gw.api_key_header:
+                headers[self.gw.api_key_header] = token
+            elif self.gw.provider == "azure_openai" and self.gw.auth_header_name == "Authorization":
                 headers["api-key"] = token
             elif self.gw.auth_scheme:
                 headers[self.gw.auth_header_name] = f"{self.gw.auth_scheme} {token}"
@@ -108,8 +357,16 @@ class EnterpriseGatewayBackend:
             headers.setdefault("anthropic-version", self.gw.anthropic_version)
         return headers
 
-    def _post_json_sync(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
-        url = f"{self._base_url}{endpoint}"
+    def _post_json_sync(
+        self,
+        endpoint: str,
+        payload: dict[str, Any],
+        *,
+        model: str = "",
+        deployment: str = "",
+        stream_format: str | None = None,
+    ) -> dict[str, Any]:
+        url = self._resolve_url(endpoint, model=model, deployment=deployment)
         verify: bool | str = (
             self.gw.ca_bundle_path
             or os.environ.get("REQUESTS_CA_BUNDLE")
@@ -117,25 +374,56 @@ class EnterpriseGatewayBackend:
             or True
         )
         cert = self.gw.client_cert_path
-        headers = self._build_headers()
+        use_stream = bool(self.gw.stream and stream_format in ("anthropic", "openai"))
+        req_payload = {**payload, "stream": True} if use_stream else payload
 
+        # Allow enough total attempts to cycle across a pooled key set on 429s
+        max_attempts = max(self.gw.max_retries + 1, self._key_pool.size * (self.gw.max_429_before_retire + 1))
         last_err: Exception | None = None
-        for attempt in range(self.gw.max_retries + 1):
+
+        for attempt in range(max_attempts):
+            pooled_key, wait_sec = self._key_pool.acquire()
+            if wait_sec > 0:
+                time.sleep(min(wait_sec, 30.0))
+            headers = self._build_headers(
+                token_override=pooled_key.token if pooled_key is not None else None
+            )
             try:
-                resp = self._session.post(
-                    url,
-                    headers=headers,
-                    json=payload,
-                    timeout=self.gw.timeout_seconds,
-                    verify=verify,
-                    cert=cert,
-                )
-                if resp.status_code in (429, 502, 503, 504) and attempt < self.gw.max_retries:
-                    retry_after = resp.headers.get("Retry-After")
-                    delay = float(retry_after) if retry_after and retry_after.isdigit() else (2.0**attempt)
+                post_kwargs: dict[str, Any] = {
+                    "headers": headers,
+                    "json": req_payload,
+                    "timeout": self.gw.timeout_seconds,
+                    "verify": verify,
+                    "cert": cert,
+                }
+                if use_stream:
+                    post_kwargs["stream"] = True
+                resp = self._session.post(url, **post_kwargs)
+
+                if resp.status_code == 429:
+                    retry_after = _parse_retry_after(
+                        resp.headers.get("Retry-After"), default_delay=float(2.0**min(attempt, 5))
+                    )
+                    if self._key_pool.size > 1:
+                        self._key_pool.mark_429(pooled_key, retry_after_seconds=retry_after)
+                        # Fail fast to the next healthy key in the pool!
+                        if self._key_pool.active_keys and attempt + 1 < max_attempts:
+                            continue
+                    elif attempt < self.gw.max_retries:
+                        time.sleep(min(retry_after, 30.0))
+                        continue
+                    resp.raise_for_status()
+
+                if resp.status_code in (502, 503, 504) and attempt < self.gw.max_retries:
+                    delay = _parse_retry_after(resp.headers.get("Retry-After"), default_delay=float(2.0**attempt))
                     time.sleep(min(delay, 30.0))
                     continue
+
                 resp.raise_for_status()
+                if use_stream:
+                    if stream_format == "anthropic":
+                        return _parse_anthropic_sse(resp)
+                    return _parse_openai_sse(resp)
                 return dict(resp.json())
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
@@ -148,9 +436,24 @@ class EnterpriseGatewayBackend:
 
         raise RuntimeError(f"Enterprise AI Gateway call failed: {last_err}")
 
-    async def _post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post_json(
+        self,
+        endpoint: str,
+        payload: dict[str, Any],
+        *,
+        model: str = "",
+        deployment: str = "",
+        stream_format: str | None = None,
+    ) -> dict[str, Any]:
         await self._rate_limiter.acquire()
-        return await asyncio.to_thread(self._post_json_sync, endpoint, payload)
+        return await asyncio.to_thread(
+            self._post_json_sync,
+            endpoint,
+            payload,
+            model=model,
+            deployment=deployment,
+            stream_format=stream_format,
+        )
 
     async def _execute_tool(
         self,
@@ -211,7 +514,12 @@ class EnterpriseGatewayBackend:
             if anthropic_tools:
                 payload["tools"] = anthropic_tools
 
-            data = await self._post_json("/messages", payload)
+            data = await self._post_json(
+                "/messages",
+                payload,
+                model=model,
+                stream_format="anthropic",
+            )
             last_id = str(data.get("id", ""))
             usage = data.get("usage") or {}
             total_in += int(usage.get("input_tokens", 0))
@@ -305,6 +613,7 @@ class EnterpriseGatewayBackend:
                 payload["tools"] = openai_tools
 
             endpoint = "/chat/completions"
+            deployment = ""
             if self.gw.provider == "azure_openai":
                 deployment = (
                     self.gw.azure_deployment
@@ -315,7 +624,13 @@ class EnterpriseGatewayBackend:
                     f"/openai/deployments/{deployment}/chat/completions"
                     f"?api-version={self.gw.azure_api_version}"
                 )
-            data = await self._post_json(endpoint, payload)
+            data = await self._post_json(
+                endpoint,
+                payload,
+                model=model,
+                deployment=deployment,
+                stream_format="openai",
+            )
             last_id = str(data.get("id", ""))
             usage = data.get("usage") or {}
             total_in += int(usage.get("prompt_tokens", 0))

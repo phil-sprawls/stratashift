@@ -217,6 +217,8 @@ dataset_keys:
   tx_summary: [customer_id]
   customer_risk_scores: [customer_id]
   executive_risk_summary: [region_name]
+databricks:
+  execution_mode: local_python
 """,
         encoding="utf-8",
     )

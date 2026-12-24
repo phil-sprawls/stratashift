@@ -69,8 +69,17 @@ _T = TypeVar("_T")
 _SELF_SERVICE_SYSTEM_PROMPT = """You are StrataShift Self-Service Databricks Notebook Converter.
 Translate the given SAS program into clean, deterministic Python containing:
 1. `run_databricks(spark, catalog='main')` using PySpark / Spark SQL and the resolved Unity Catalog tables.
-2. `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` using DuckDB / Python so parity can be verified locally on sample CSV/Parquet/SAS7BDAT files.
+2. Optional `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` using DuckDB / Python when local sample verification is desired.
 Preserve SAS semantics strictly (missing values sort lowest, SUM() ignores missing, NODUPKEY keeps first row per BY key, SAS epoch 1960-01-01).
+Return ONLY valid Python code (or JSON with a `code` field)."""
+
+_SELF_SERVICE_SPARK_ONLY_PROMPT = """You are StrataShift Self-Service Databricks Notebook Converter (Spark-Only Contract).
+Translate the given SAS program into clean, deterministic Spark-only Python with:
+1. Top-level metadata: `TABLES: dict[str, str]`, `OUTPUTS: list[str]`, `PARAMS: dict[str, Any]`, `UNSUPPORTED: list[str]`.
+2. Single entrypoint: `run_databricks(spark, catalog, schema, tables=None, outputs=None, params=None) -> dict[str, Any]` (do NOT emit DuckDB / `run_local`).
+3. Write persistent outputs ONLY into the provided scratch `schema`; register final `WORK` tables as temp views (`createOrReplaceTempView`) and return them as `"WORK.<MEMBER>"`.
+4. Spark ANSI rules (mandatory): `try_divide`, `try_cast`/`try_to_timestamp`, explicit casts in mixed comparisons, aliased joins, NO `eval`/`exec`.
+5. Honest gaps: if a SAS step cannot be faithfully converted, record it in `UNSUPPORTED` and raise `NotImplementedError("<reason>")` instead of guessing.
 Return ONLY valid Python code (or JSON with a `code` field)."""
 
 
@@ -376,22 +385,62 @@ def publish_self_service_receipt(receipt: SelfServiceReceipt, destination: Path)
     return dest
 
 
-def _build_scaffold_python(unit: MigrationUnit, catalog: str, schema: str) -> str:
+def _build_scaffold_python(
+    unit: MigrationUnit,
+    catalog: str,
+    schema: str,
+    *,
+    module_contract: str = "dual_mode",
+    scratch_schema: str | None = None,
+) -> str:
     """Safe runnable scaffold emitted when complex SAS runs completely offline without an LLM."""
+    eff_schema = scratch_schema or schema
+    if module_contract == "spark_only":
+        tables_dict = {inp: f"{catalog}.{schema}.{inp.split('.')[-1].lower()}" for inp in unit.inputs_read}
+        outputs_list = [
+            (f"WORK.{o.split('.')[-1].upper()}" if ("." not in o or o.lower().startswith("work.")) else o.split(".")[-1].lower())
+            for o in unit.outputs_written
+        ]
+        return "\n".join(
+            [
+                f'"""Spark-only self-service scaffold for `{unit.source_path}` (configure an explicit LLM backend for full transpilation)."""',
+                "",
+                "from __future__ import annotations",
+                "",
+                "from typing import Any",
+                "",
+                f"TABLES: dict[str, str] = {tables_dict!r}",
+                f"OUTPUTS: list[str] = {outputs_list!r}",
+                "PARAMS: dict[str, Any] = {}",
+                f"UNSUPPORTED: list[str] = {[h.code for h in unit.hazards]!r}",
+                "",
+                "def run_databricks(",
+                "    spark: Any,",
+                f"    catalog: str = {catalog!r},",
+                f"    schema: str = {eff_schema!r},",
+                "    tables: dict[str, str] | None = None,",
+                "    outputs: list[str] | None = None,",
+                "    params: dict[str, Any] | None = None,",
+                ") -> dict[str, Any]:",
+                "    del spark, catalog, schema, tables, outputs, params",
+                f"    raise NotImplementedError('Complex SAS requires an explicitly configured LLM backend to complete transpilation for {unit.source_path}.')",
+                "",
+            ]
+        )
     return "\n".join(
         [
-            f'"""Self-Service scaffold for `{unit.source_path}` (configure Databricks FMAPI or an LLM backend for full transpilation)."""',
+            f'"""Self-Service scaffold for `{unit.source_path}` (configure an explicit LLM backend for full transpilation)."""',
             "",
             "from __future__ import annotations",
             "",
             "from pathlib import Path",
             "from typing import Any",
             "",
-            f"def run_databricks(spark: Any, catalog: str = {catalog!r}) -> None:",
+            f"def run_databricks(spark: Any, catalog: str = {catalog!r}, schema: str = {eff_schema!r}) -> None:",
             f"    # Detected inputs: {unit.inputs_read!r}",
             f"    # Detected outputs: {unit.outputs_written!r}",
             f"    # Detected hazards: {[h.code for h in unit.hazards]!r}",
-            f"    raise NotImplementedError('Complex SAS requires an LLM backend (e.g. Databricks FMAPI) to complete transpilation for {unit.source_path} in {catalog}.{schema}.')",
+            f"    raise NotImplementedError('Complex SAS requires an explicitly configured LLM backend to complete transpilation for {unit.source_path} in {catalog}.{eff_schema}.')",
             "",
             "def run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]:",
             "    del inputs_dir, outputs_dir",
@@ -409,6 +458,9 @@ class SelfServiceSession:
         *,
         catalog: str = "main",
         schema: str = "default",
+        scratch_schema: str | None = None,
+        output_prefix: str = "",
+        module_contract: str = "dual_mode",
         central_state_db: Path | None = None,
         sources_yaml: Path | None = None,
         table_mapping: dict[str, str] | None = None,
@@ -423,6 +475,9 @@ class SelfServiceSession:
     ) -> None:
         self.catalog = catalog
         self.schema = schema
+        self.scratch_schema = scratch_schema
+        self.output_prefix = output_prefix
+        self.module_contract = module_contract
         self.central_state_db = Path(central_state_db) if central_state_db else None
         self.sources_yaml = Path(sources_yaml) if sources_yaml else None
         self.table_mapping = dict(table_mapping or {})
@@ -435,7 +490,13 @@ class SelfServiceSession:
         self.context = detect_databricks_notebook_context(namespace=namespace)
         self.user_id = user_id or self.context.user_name or "anonymous"
         self._sas_plugin = SASSourcePlugin()
-        self._precompiler = SASDeterministicPrecompiler(catalog=catalog, default_schema=schema)
+        self._precompiler = SASDeterministicPrecompiler(
+            catalog=catalog,
+            default_schema=schema,
+            scratch_schema=scratch_schema,
+            output_prefix=output_prefix,
+            module_contract=module_contract,
+        )
 
     def _resolve_backend(self) -> tuple[AgentBackend | None, str]:
         from stratashift.security import is_offline_only_enforced
@@ -445,22 +506,26 @@ class SelfServiceSession:
         if self.llm_backend is not None:
             return self.llm_backend, type(self.llm_backend).__name__
 
-        host = self.context.workspace_url or os.environ.get("DATABRICKS_HOST", "").rstrip("/")
-        token = self.context.api_token or os.environ.get("DATABRICKS_TOKEN", "")
-        if host and token:
-            endpoint = self.fmapi_endpoint or os.environ.get("STRATASHIFT_FMAPI_ENDPOINT", "databricks-meta-llama-3-3-70b-instruct")
-            gw = GatewayConfig(
-                provider="databricks_fmapi",
-                base_url=f"{host}/serving-endpoints",
-                extra_headers={"Authorization": f"Bearer {token}"},
-            )
-            mcfg = ModelConfig(
-                primary_model=endpoint,
-                worker_model=endpoint,
-                gateway=gw,
-            )
-            backend = EnterpriseGatewayBackend(mcfg)
-            return backend, f"databricks_fmapi:{endpoint}"
+        # Require EXPLICIT fmapi_endpoint configuration — NEVER silently fall back to
+        # Databricks Model Serving just because DATABRICKS_HOST/DATABRICKS_TOKEN exist.
+        if self.fmapi_endpoint:
+            host = (self.context.workspace_url or os.environ.get("DATABRICKS_HOST", "")).rstrip("/")
+            token = self.context.api_token or os.environ.get("DATABRICKS_TOKEN", "")
+            if host and token:
+                endpoint = self.fmapi_endpoint
+                gw = GatewayConfig(
+                    provider="databricks_fmapi",
+                    base_url=f"{host}/serving-endpoints",
+                    extra_headers={"Authorization": f"Bearer {token}"},
+                )
+                mcfg = ModelConfig(
+                    primary_model=endpoint,
+                    worker_model=endpoint,
+                    gateway=gw,
+                    allow_external_llm=True,
+                )
+                backend = EnterpriseGatewayBackend(mcfg)
+                return backend, f"databricks_fmapi:{endpoint}"
         return None, "none"
 
     def _run_llm_conversion(
@@ -487,11 +552,16 @@ class SelfServiceSession:
             self.fmapi_endpoint
             or (provider_label.split(":", 1)[1] if ":" in provider_label else "self-service-llm")
         )
+        sys_prompt = (
+            _SELF_SERVICE_SPARK_ONLY_PROMPT
+            if self.module_contract == "spark_only"
+            else _SELF_SERVICE_SYSTEM_PROMPT
+        )
         response = _run_coro_sync(
             backend.run_agent(
                 model=model_name,
                 thinking_level="medium",
-                system_instruction=_SELF_SERVICE_SYSTEM_PROMPT,
+                system_instruction=sys_prompt,
                 prompt=prompt,
                 tools=None,
                 max_turns=2,
@@ -510,6 +580,7 @@ class SelfServiceSession:
         sas_code_or_path: str | Path,
         *,
         source_name: str | None = None,
+        inline: bool = False,
         inputs_dir: Path | None = None,
         baseline_dir: Path | None = None,
         output_notebook: Path | None = None,
@@ -517,12 +588,20 @@ class SelfServiceSession:
     ) -> NotebookConversionResult:
         """Convert inline SAS code or a `.sas` file into a Databricks notebook + inline parity scorecard."""
         warnings: list[str] = []
-        is_path = isinstance(sas_code_or_path, Path) or (
-            isinstance(sas_code_or_path, str)
-            and "\n" not in sas_code_or_path
-            and len(sas_code_or_path) < 260
-            and Path(sas_code_or_path).exists()
-        )
+        if isinstance(sas_code_or_path, Path):
+            is_path = True
+        elif inline:
+            is_path = False
+        else:
+            # Never treat inline text (e.g. ".", "..", single-line snippets, directories) as a file path!
+            raw_str = str(sas_code_or_path)
+            is_path = (
+                "\n" not in raw_str
+                and "\r" not in raw_str
+                and ";" not in raw_str
+                and len(raw_str) < 260
+                and Path(raw_str).is_file()
+            )
 
         with tempfile.TemporaryDirectory(prefix="stratashift_nb_") as tmp_str:
             tmp_root = Path(tmp_str)
@@ -589,10 +668,16 @@ class SelfServiceSession:
                     )
                     llm_used = provider_label
                 else:
-                    py_code = _build_scaffold_python(unit, self.catalog, self.schema)
+                    py_code = _build_scaffold_python(
+                        unit,
+                        self.catalog,
+                        self.schema,
+                        module_contract=self.module_contract,
+                        scratch_schema=self.scratch_schema,
+                    )
                     warnings.append(
                         f"Deterministic pre-compiler handed off ({', '.join(pre.unsupported_constructs) or 'complex SAS'}) "
-                        "and no LLM backend/Databricks FMAPI token is configured; emitted runnable scaffold."
+                        "and no explicit LLM backend/fmapi_endpoint is configured; emitted runnable scaffold."
                     )
 
             # Apply governed UC table bindings into Spark code
@@ -780,11 +865,15 @@ def convert_sas(
     sas_code_or_path: str | Path,
     *,
     source_name: str | None = None,
+    inline: bool = False,
     inputs_dir: Path | None = None,
     baseline_dir: Path | None = None,
     output_notebook: Path | None = None,
     catalog: str = "main",
     schema: str = "default",
+    scratch_schema: str | None = None,
+    output_prefix: str = "",
+    module_contract: str = "dual_mode",
     central_state_db: Path | None = None,
     sources_yaml: Path | None = None,
     table_mapping: dict[str, str] | None = None,
@@ -801,6 +890,9 @@ def convert_sas(
     session = SelfServiceSession(
         catalog=catalog,
         schema=schema,
+        scratch_schema=scratch_schema,
+        output_prefix=output_prefix,
+        module_contract=module_contract,
         central_state_db=central_state_db,
         sources_yaml=sources_yaml,
         table_mapping=table_mapping,
@@ -815,6 +907,7 @@ def convert_sas(
     return session.convert_sas(
         sas_code_or_path,
         source_name=source_name,
+        inline=inline,
         inputs_dir=inputs_dir,
         baseline_dir=baseline_dir,
         output_notebook=output_notebook,

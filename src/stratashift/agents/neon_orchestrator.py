@@ -45,7 +45,11 @@ from stratashift.models import (
     WavePlan,
     utc_now,
 )
-from stratashift.parity.verifier import ParityVerifier
+from stratashift.parity.verifier import (
+    Verifier,
+    resolve_verifier,
+    sanitize_certificate_for_prompt,
+)
 from stratashift.plugins.base import SourcePlugin, TargetPlugin
 from stratashift.state import StateStore
 
@@ -117,8 +121,9 @@ class NeonOrchestrator:
             output_dir=config.output_dir,
             golden_inputs_dir=config.golden_inputs_dir,
             golden_baselines_dir=config.golden_baselines_dir,
+            share_data_samples=config.models.share_data_samples,
         )
-        self.verifier = ParityVerifier(config=config)
+        self.verifier: Verifier = resolve_verifier(config)
 
     def _emit(self, message: str) -> None:
         self.on_progress(message)
@@ -243,12 +248,16 @@ class NeonOrchestrator:
         unit: MigrationUnit,
         artifact: GeneratedArtifact,
     ) -> list[ParityCertificate]:
-        """Execute migrated artifact and run multi-tier parity proof against baselines."""
-        return await asyncio.to_thread(
-            self.verifier.execute_and_verify_unit,
-            unit=unit,
-            artifact=artifact,
-        )
+        """Execute migrated artifact and run multi-tier parity proof via configured Verifier."""
+        if asyncio.iscoroutinefunction(self.verifier.verify):
+            certs = await self.verifier.verify(unit, artifact.code)
+        else:
+            certs = await asyncio.to_thread(
+                self.verifier.verify,
+                unit,
+                artifact.code,
+            )
+        return list(certs)
 
     async def _resolve_escalation_with_neon(
         self,
@@ -272,15 +281,11 @@ class NeonOrchestrator:
                 f"{packet.failure_summary[:120]}"
             )
             diag_payload = [
-                {
-                    "dataset": c.dataset_name,
-                    "score": c.overall_score,
-                    "summary": c.diagnostic_summary,
-                    "failing_columns": [
-                        d.model_dump(mode="json") for d in c.column_diffs if not d.passed
-                    ],
-                    "diff_samples": [s.model_dump(mode="json") for s in c.diff_samples[:15]],
-                }
+                sanitize_certificate_for_prompt(
+                    c,
+                    share_data_samples=self.config.models.share_data_samples,
+                    key_columns=self.config.dataset_keys.get(c.dataset_name),
+                )
                 for c in latest_certs
                 if not c.passed
             ]
@@ -541,6 +546,9 @@ class NeonOrchestrator:
                     pre = SASDeterministicPrecompiler(
                         catalog=self.config.databricks.catalog,
                         default_schema=self.config.databricks.silver_schema,
+                        scratch_schema=self.config.databricks.scratch_schema,
+                        output_prefix=self.config.databricks.output_table_prefix,
+                        module_contract=self.config.databricks.module_contract,
                     ).try_precompile(unit_obj)
                     if pre.compiled_deterministically and pre.code:
                         pre_worker = HydrogenWorker(

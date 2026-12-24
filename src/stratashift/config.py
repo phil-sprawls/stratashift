@@ -7,24 +7,46 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def sanitize_secret(value: str | None) -> str:
+    """Strip NUL bytes, UTF-8/UTF-16 BOMs, and line breaks from secret values (e.g. Windows UTF-16 pipes)."""
+    if not value:
+        return ""
+    cleaned = (
+        value.replace("\x00", "")
+        .replace("\ufeff", "")
+        .replace("\ufffe", "")
+        .replace("\r", "")
+        .replace("\n", "")
+    )
+    return cleaned.strip()
+
+
 def load_local_env(start_dir: Path | None = None) -> Path | None:
-    """Load key=value pairs from the nearest gitignored `.env` into `os.environ` (without overwriting existing vars)."""
+    """Load key=value pairs from an explicit `.env` file or nearest gitignored `.env` (without overwriting existing vars)."""
     base = (start_dir or Path.cwd()).resolve()
-    candidates = [base / ".env", *[p / ".env" for p in base.parents[:3]]]
+    if base.is_file():
+        candidates = [base]
+    else:
+        candidates = [base / ".env", *[p / ".env" for p in base.parents[:3]]]
     for env_path in candidates:
         if not env_path.is_file():
             continue
-        for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        raw_bytes = env_path.read_bytes()
+        if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in raw_bytes[:128]:
+            decoded = raw_bytes.decode("utf-16", errors="replace")
+        else:
+            decoded = raw_bytes.decode("utf-8-sig", errors="replace")
+        for raw_line in decoded.splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
+            key = sanitize_secret(key)
+            val = sanitize_secret(val).strip('"').strip("'")
             if key and val:
                 os.environ.setdefault(key, val)
         return env_path
@@ -35,6 +57,7 @@ class GatewayConfig(BaseModel):
     """Enterprise AI Gateway connectivity, TLS, auth, and rate-limit settings."""
 
     provider: Literal[
+        "none",
         "gemini_interactions",
         "anthropic_gateway",
         "openai_gateway",
@@ -43,9 +66,10 @@ class GatewayConfig(BaseModel):
         "aws_bedrock",
         "vertex_ai",
     ] = Field(
-        default="gemini_interactions",
+        default="none",
         description=(
-            "LLM transport backend: 'gemini_interactions' (Google GenAI SDK), "
+            "Explicit LLM transport backend ('none' disables external LLM calls by default until configured): "
+            "'gemini_interactions' (Google GenAI SDK), "
             "'anthropic_gateway' (Anthropic Messages API via Enterprise AI Gateway), "
             "'openai_gateway' (OpenAI Chat Completions-compatible Enterprise AI Gateway), "
             "'databricks_fmapi' (in-VPC Databricks Foundation Model API), "
@@ -78,9 +102,20 @@ class GatewayConfig(BaseModel):
         default=None,
         description="Enterprise AI Gateway base URL, e.g. 'https://ai-gateway.corp.internal/v1'.",
     )
+    url_template: str | None = Field(
+        default=None,
+        description=(
+            "Optional full URL template supporting `{base_url}`, `{model}`, `{deployment}`, and `{endpoint}` "
+            "placeholders for corporate gateways that embed the model name in the URL path."
+        ),
+    )
     auth_header_name: str = Field(
         default="Authorization",
-        description="Header used to pass gateway credentials (e.g. 'Authorization' or 'x-api-key').",
+        description="Header used to pass gateway credentials (e.g. 'Authorization', 'x-api-key', or 'Ocp-Apim-Subscription-Key').",
+    )
+    api_key_header: str | None = Field(
+        default=None,
+        description="Optional explicit header name override for raw API keys (e.g. 'x-api-key' or 'api-key').",
     )
     auth_scheme: str = Field(
         default="Bearer",
@@ -89,6 +124,23 @@ class GatewayConfig(BaseModel):
     token_env: str = Field(
         default="ENTERPRISE_AI_GATEWAY_TOKEN",
         description="Environment variable holding the Enterprise AI Gateway bearer token or API key.",
+    )
+    token_env_pool: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional ordered list of key env var names for fast HTTP 429 failover. "
+            "On 429, rotates immediately to the next healthy key honoring Retry-After and retires repeatedly throttled keys."
+        ),
+    )
+    max_429_before_retire: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+        description="Number of HTTP 429 responses on a pooled key before retiring it for the remainder of the run.",
+    )
+    stream: bool = Field(
+        default=False,
+        description="Enable SSE streaming on gateway requests so long generations avoid corporate gateway idle timeouts.",
     )
     anthropic_version: str = Field(
         default="2023-06-01",
@@ -155,8 +207,19 @@ class ModelConfig(BaseModel):
         description="Run with deterministic local mock LLM backend (no API calls).",
     )
     allow_external_llm: bool = Field(
-        default=True,
-        description="Hard Zero-LLM kill-switch. Set False (or STRATASHIFT_OFFLINE_ONLY=1) to block all outbound LLM calls.",
+        default=False,
+        description=(
+            "Hard Zero-LLM kill-switch. Defaults to False until an explicit `gateway.provider` is configured "
+            "(or set False / STRATASHIFT_OFFLINE_ONLY=1 to block all outbound LLM calls)."
+        ),
+    )
+    share_data_samples: bool = Field(
+        default=False,
+        description=(
+            "Privacy mode (default False): when False, NO data values from golden or candidate datasets ever "
+            "reach LLM prompts or tools (`inspect_dataset_sample` returns column names & types only; repair prompts "
+            "include counts, key column names, and failing column names only — never `sample_diffs`)."
+        ),
     )
     dlp_scrub_prompts: bool = Field(
         default=True,
@@ -170,6 +233,14 @@ class ModelConfig(BaseModel):
         default=None,
         description="Optional metadata-only JSONL ledger path recording every outbound LLM call (or set STRATASHIFT_AUDIT_LOG).",
     )
+
+    @model_validator(mode="after")
+    def _default_allow_external_llm_from_provider(self) -> ModelConfig:
+        # Fail closed when no provider is explicitly configured; automatically enable
+        # when a concrete provider was explicitly configured unless the caller explicitly set False.
+        if "allow_external_llm" not in self.model_fields_set and self.gateway.provider != "none":
+            self.allow_external_llm = True
+        return self
 
 
 class SwarmConfig(BaseModel):
@@ -258,6 +329,13 @@ class ParityConfig(BaseModel):
         default="auto",
         description="Local parity execution engine: 'auto' (DuckDB when available, else Python), 'duckdb', or 'python'.",
     )
+    verifier: str = Field(
+        default="local",
+        description=(
+            "Parity verifier implementation: 'local' (built-in ParityVerifier) or '<module>:<factory>' "
+            "returning an object implementing the Verifier protocol (`verify(unit, module_code) -> list[ParityCertificate]`)."
+        ),
+    )
 
 
 class DatabricksTargetConfig(BaseModel):
@@ -277,13 +355,29 @@ class DatabricksTargetConfig(BaseModel):
     token_env: str = Field(default="DATABRICKS_TOKEN")
     warehouse_id_env: str = Field(default="DATABRICKS_WAREHOUSE_ID")
     execution_mode: Literal["local_python", "local_duckdb", "pyspark_local", "databricks_live"] = Field(
-        default="local_python",
+        default="pyspark_local",
         description=(
             "How migrated artifacts are executed during parity verification: "
-            "'pyspark_local' executes `run_databricks(spark)` directly on local PySpark; "
+            "'pyspark_local' (default for Databricks target) executes `run_databricks(spark)` on local PySpark; "
             "'databricks_live' executes against a Databricks workspace; "
-            "'local_python'/'local_duckdb' runs `run_local()`."
+            "'local_python'/'local_duckdb' runs optional `run_local()`."
         ),
+    )
+    module_contract: Literal["dual_mode", "spark_only"] = Field(
+        default="dual_mode",
+        description=(
+            "Generated module contract: 'dual_mode' (run_databricks + optional run_local) or 'spark_only' "
+            "(TABLES/OUTPUTS/PARAMS/UNSUPPORTED + run_databricks(spark, catalog, schema, tables, outputs, params) "
+            "with scratch-schema isolation, WORK.<MEMBER> temp views, Spark ANSI rules, and NotImplementedError gaps)."
+        ),
+    )
+    scratch_schema: str | None = Field(
+        default=None,
+        description="Optional scratch schema where precompiled/generated modules write output tables instead of target schema.",
+    )
+    output_table_prefix: str = Field(
+        default="",
+        description="Optional prefix prepended to generated output table names (e.g. 'dev_' or 'stg_').",
     )
 
 

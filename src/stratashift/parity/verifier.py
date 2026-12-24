@@ -12,17 +12,136 @@ Supports:
 from __future__ import annotations
 
 import csv
+import importlib
 import importlib.util
+import inspect
 import os
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from stratashift.config import MigrationConfig
 from stratashift.models import GeneratedArtifact, MigrationUnit, ParityCertificate
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
+
+
+@runtime_checkable
+class Verifier(Protocol):
+    """Pluggable parity verifier protocol (`parity.verifier: 'local' | '<module>:<factory>'`)."""
+
+    def verify(
+        self,
+        unit: MigrationUnit,
+        module_code: str,
+    ) -> list[ParityCertificate]:
+        ...
+
+
+def sanitize_certificate_for_prompt(
+    cert: ParityCertificate,
+    *,
+    share_data_samples: bool = False,
+    key_columns: list[str] | None = None,
+) -> dict[str, Any]:
+    """Serialize a ParityCertificate for LLM repair prompts with strict privacy controls.
+
+    When `share_data_samples` is False (default), ZERO row/cell/key/min/max data values
+    are emitted — only counts, key column names, schema/type mismatches, and failing column names.
+    """
+    if not share_data_samples:
+        failing_cols = [
+            {
+                "column": c.column,
+                "legacy_dtype": c.legacy_dtype,
+                "target_dtype": c.target_dtype,
+                "dtype_compatible": c.dtype_compatible,
+                "legacy_nulls": c.legacy_nulls,
+                "target_nulls": c.target_nulls,
+                "null_count_delta": c.target_nulls - c.legacy_nulls,
+            }
+            for c in cert.column_diffs
+            if not c.passed
+        ]
+        # Never forward arbitrary raw diagnostic strings that might embed cell values unless it's an exec error
+        safe_summary = (
+            cert.diagnostic_summary
+            if cert.diagnostic_summary.startswith("Execution error")
+            else (
+                f"rows legacy={cert.legacy_row_count} target={cert.target_row_count}; "
+                f"missing_in_target={cert.missing_in_target_count}; "
+                f"extra_in_target={cert.extra_in_target_count}; "
+                f"mismatched_cells={cert.mismatched_cell_count}; "
+                f"failing_columns={[c['column'] for c in failing_cols]}"
+            )
+        )
+        return {
+            "dataset": cert.dataset_name,
+            "privacy_mode": True,
+            "overall_score": cert.overall_score,
+            "key_columns": list(key_columns or []),
+            "legacy_rows": cert.legacy_row_count,
+            "target_rows": cert.target_row_count,
+            "missing_in_target": cert.missing_in_target_count,
+            "extra_in_target": cert.extra_in_target_count,
+            "mismatched_cells": cert.mismatched_cell_count,
+            "failing_columns": failing_cols,
+            "summary": safe_summary,
+        }
+
+    return {
+        "dataset": cert.dataset_name,
+        "privacy_mode": False,
+        "overall_score": cert.overall_score,
+        "key_columns": list(key_columns or []),
+        "legacy_rows": cert.legacy_row_count,
+        "target_rows": cert.target_row_count,
+        "missing_in_target": cert.missing_in_target_count,
+        "extra_in_target": cert.extra_in_target_count,
+        "mismatched_cells": cert.mismatched_cell_count,
+        "summary": cert.diagnostic_summary,
+        "failing_columns": [c.model_dump(mode="json") for c in cert.column_diffs if not c.passed],
+        "sample_diffs": [s.model_dump(mode="json") for s in cert.diff_samples[:10]],
+    }
+
+
+def resolve_verifier(
+    config: MigrationConfig,
+    *,
+    spark_session: Any | None = None,
+) -> Verifier:
+    """Resolve `parity.verifier`: `'local'` or `'<module>:<factory>'`."""
+    spec = (config.parity.verifier or "local").strip()
+    if spec == "local":
+        return ParityVerifier(config=config, spark_session=spark_session)
+    if ":" not in spec:
+        raise ValueError(
+            f"Invalid parity.verifier '{spec}'. Expected 'local' or '<module>:<factory>'."
+        )
+    mod_name, attr_path = spec.split(":", 1)
+    module = importlib.import_module(mod_name.strip())
+    factory: Any = module
+    for part in attr_path.strip().split("."):
+        factory = getattr(factory, part)
+
+    if callable(factory):
+        sig = inspect.signature(factory)
+        positional = [
+            p
+            for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        instance = factory(config) if (positional or has_varargs) else factory()
+    else:
+        instance = factory
+
+    if not hasattr(instance, "verify") or not callable(instance.verify):
+        raise TypeError(
+            f"Verifier factory '{spec}' must return an object implementing `verify(unit, module_code)`."
+        )
+    return instance  # type: ignore[no-any-return]
 
 
 class _InterceptingDataFrameWriter:
@@ -230,17 +349,39 @@ class ParityVerifier:
         return spark, False
 
     def _execute_pyspark_local(self, artifact: GeneratedArtifact) -> dict[str, Path]:
-        """Execute the actual generated `run_databricks(spark, catalog=...)` against local files."""
+        """Execute the actual generated `run_databricks(...)` against local files."""
         module = self._load_generated_module(artifact)
         run_databricks = getattr(module, "run_databricks", None)
         if run_databricks is None:
             raise AttributeError(
-                f"Migrated module {artifact.target_path} must expose `run_databricks(spark, catalog=...)`."
+                f"Migrated module {artifact.target_path} must expose `run_databricks(...)`."
             )
         inputs_dir, local_outputs_dir = self._resolve_io_dirs()
         spark, _ = self._get_or_create_local_spark()
         proxy = _LocalSparkSessionProxy(spark, inputs_dir, local_outputs_dir)
-        run_databricks(proxy, catalog=self.config.databricks.catalog)
+        sig = inspect.signature(run_databricks)
+        params = set(sig.parameters.keys())
+        target_schema = self.config.databricks.scratch_schema or self.config.databricks.silver_schema
+        if {"schema", "tables", "outputs", "params"}.issubset(params):
+            ret = run_databricks(
+                proxy,
+                catalog=self.config.databricks.catalog,
+                schema=target_schema,
+                tables=getattr(module, "TABLES", {}),
+                outputs=getattr(module, "OUTPUTS", []),
+                params=getattr(module, "PARAMS", {}),
+            )
+            if isinstance(ret, dict):
+                for work_key, df_obj in ret.items():
+                    if hasattr(df_obj, "columns") and hasattr(df_obj, "collect"):
+                        short = str(work_key).split(".")[-1].lower()
+                        if short not in proxy.written_tables:
+                            writer = _InterceptingDataFrameWriter(df_obj, local_outputs_dir, proxy.written_tables)
+                            writer.saveAsTable(short)
+        elif "schema" in params:
+            run_databricks(proxy, catalog=self.config.databricks.catalog, schema=target_schema)
+        else:
+            run_databricks(proxy, catalog=self.config.databricks.catalog)
         return dict(proxy.written_tables)
 
     def _execute_databricks_live(self, artifact: GeneratedArtifact) -> dict[str, Path]:
@@ -270,6 +411,26 @@ class ParityVerifier:
         cert_dir.mkdir(parents=True, exist_ok=True)
         cert_file = cert_dir / f"{cert.unit_id}__{cert.dataset_name}.parity.json"
         cert_file.write_text(cert.model_dump_json(indent=2), encoding="utf-8")
+
+    def verify(
+        self,
+        unit: MigrationUnit,
+        module_code: str,
+    ) -> list[ParityCertificate]:
+        """Verifier protocol entrypoint: persist `module_code` if needed and verify `unit`."""
+        safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in unit.unit_id)
+        rel_path = f"jobs/{safe}.py"
+        disk_path = self.config.output_dir / rel_path
+        disk_path.parent.mkdir(parents=True, exist_ok=True)
+        if module_code and (not disk_path.exists() or disk_path.read_text(encoding="utf-8") != module_code):
+            disk_path.write_text(module_code, encoding="utf-8")
+        artifact = GeneratedArtifact(
+            unit_id=unit.unit_id,
+            target_path=rel_path,
+            language="python",
+            code=module_code,
+        )
+        return self.execute_and_verify_unit(unit=unit, artifact=artifact)
 
     def execute_and_verify_unit(
         self,

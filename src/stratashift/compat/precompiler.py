@@ -141,12 +141,72 @@ def _render_proc_sort(
     nodupkey: bool,
     catalog_default: str,
     schema_default: str,
+    scratch_schema: str | None = None,
+    output_prefix: str = "",
+    module_contract: str = "dual_mode",
 ) -> str:
     in_short = _short_name(in_ds)
     out_short = _short_name(out_ds)
+    out_schema = scratch_schema or schema_default
+    is_work_out = "." not in out_ds or out_ds.lower().startswith("work.")
+    target_table_name = f"{output_prefix}{out_short}"
+    work_key = f"WORK.{out_short.upper()}"
     order_cols_repr = [(col, desc) for col, desc in by_specs]
     by_names = [col for col, _ in by_specs]
     safe_src = _safe_doc_label(unit.source_path)
+
+    if module_contract == "spark_only":
+        tables_dict = {in_ds: f"{catalog_default}.{schema_default}.{in_short}"}
+        outputs_list = [work_key] if is_work_out else [target_table_name]
+        return f'''"""Deterministically pre-compiled Spark-only SAS PROC SORT from `{safe_src}` ($0 LLM tokens)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from stratashift.compat.pyspark_sas import spark_nodupkey
+
+TABLES: dict[str, str] = {tables_dict!r}
+OUTPUTS: list[str] = {outputs_list!r}
+PARAMS: dict[str, Any] = {{"output_prefix": {output_prefix!r}}}
+UNSUPPORTED: list[str] = []
+
+ORDER_SPECS: list[tuple[str, bool]] = {order_cols_repr!r}
+BY_COLUMNS: list[str] = {by_names!r}
+NODUPKEY: bool = {nodupkey!r}
+
+
+def run_databricks(
+    spark: Any,
+    catalog: str = {catalog_default!r},
+    schema: str = {out_schema!r},
+    tables: dict[str, str] | None = None,
+    outputs: list[str] | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    from pyspark.sql import functions as F  # type: ignore[import-not-found]
+
+    del outputs
+    resolved_tables = {{**TABLES, **(tables or {{}})}}
+    eff_params = {{**PARAMS, **(params or {{}})}}
+    prefix = str(eff_params.get("output_prefix", {output_prefix!r}))
+    src_fqn = resolved_tables.get({in_ds!r}, f"{{catalog}}.{schema_default}.{in_short}")
+    df = spark.table(src_fqn)
+    order_exprs = [
+        F.col(col).desc_nulls_last() if desc else F.col(col).asc_nulls_first()
+        for col, desc in ORDER_SPECS
+    ]
+    out_df = spark_nodupkey(df, by_cols=BY_COLUMNS, order_cols=order_exprs) if NODUPKEY else df.orderBy(*order_exprs)
+    work_outputs: dict[str, Any] = {{}}
+    if {is_work_out!r}:
+        out_df.createOrReplaceTempView({out_short!r})
+        work_outputs[{work_key!r}] = out_df
+    else:
+        out_df.write.mode("overwrite").format("delta").saveAsTable(
+            f"{{catalog}}.{{schema}}.{{prefix}}{out_short}"
+        )
+    return work_outputs
+'''
 
     return f'''"""Deterministically pre-compiled SAS PROC SORT from `{safe_src}` ($0 LLM tokens)."""
 
@@ -161,6 +221,8 @@ from stratashift.compat.pyspark_sas import sas_is_missing, sas_numeric_sort_key,
 ORDER_SPECS: list[tuple[str, bool]] = {order_cols_repr!r}
 BY_COLUMNS: list[str] = {by_names!r}
 NODUPKEY: bool = {nodupkey!r}
+OUTPUT_PREFIX: str = {output_prefix!r}
+TARGET_SCHEMA: str = {out_schema!r}
 
 
 def _resolve_input_csv(inputs_dir: Path, outputs_dir: Path, short_name: str) -> Path:
@@ -186,7 +248,7 @@ def _sort_key_for_row(row: dict[str, str], col: str, descending: bool) -> tuple[
         return (1, s)
 
 
-def run_databricks(spark: Any, catalog: str = {catalog_default!r}) -> Any:
+def run_databricks(spark: Any, catalog: str = {catalog_default!r}, schema: str = {out_schema!r}) -> Any:
     from pyspark.sql import functions as F  # type: ignore[import-not-found]
 
     df = spark.table(f"{{catalog}}.{schema_default}.{in_short}")
@@ -198,7 +260,9 @@ def run_databricks(spark: Any, catalog: str = {catalog_default!r}) -> Any:
         out_df = spark_nodupkey(df, by_cols=BY_COLUMNS, order_cols=order_exprs)
     else:
         out_df = df.orderBy(*order_exprs)
-    out_df.write.mode("overwrite").format("delta").saveAsTable(f"{{catalog}}.{schema_default}.{out_short}")
+    out_df.write.mode("overwrite").format("delta").saveAsTable(
+        f"{{catalog}}.{{schema}}.{{OUTPUT_PREFIX}}{out_short}"
+    )
     return out_df
 
 
@@ -244,10 +308,75 @@ def _render_proc_sql(
     queries: list[tuple[str, str, list[str]]],
     catalog_default: str,
     schema_default: str,
+    scratch_schema: str | None = None,
+    output_prefix: str = "",
+    module_contract: str = "dual_mode",
 ) -> str:
-    """Compile pure `PROC SQL; CREATE TABLE out AS SELECT ...; QUIT;` to Spark SQL + DuckDB."""
+    """Compile pure `PROC SQL; CREATE TABLE out AS SELECT ...; QUIT;` to Spark SQL (+ optional DuckDB)."""
     serialized = [(out_ds, _short_name(out_ds), sql_select, refs) for out_ds, sql_select, refs in queries]
+    out_schema = scratch_schema or schema_default
     safe_src = _safe_doc_label(unit.source_path)
+
+    if module_contract == "spark_only":
+        tables_dict: dict[str, str] = {}
+        outputs_list: list[str] = []
+        for out_ds, out_short, _sel, refs in serialized:
+            for ref in refs:
+                tables_dict[ref] = f"{catalog_default}.{schema_default}.{_short_name(ref)}"
+            if "." not in out_ds or out_ds.lower().startswith("work."):
+                outputs_list.append(f"WORK.{out_short.upper()}")
+            else:
+                outputs_list.append(f"{output_prefix}{out_short}")
+        return f'''"""Deterministically pre-compiled Spark-only SAS PROC SQL from `{safe_src}` ($0 LLM tokens)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+TABLES: dict[str, str] = {tables_dict!r}
+OUTPUTS: list[str] = {outputs_list!r}
+PARAMS: dict[str, Any] = {{"output_prefix": {output_prefix!r}}}
+UNSUPPORTED: list[str] = []
+
+QUERIES: list[tuple[str, str, str, list[str]]] = {serialized!r}
+
+
+def run_databricks(
+    spark: Any,
+    catalog: str = {catalog_default!r},
+    schema: str = {out_schema!r},
+    tables: dict[str, str] | None = None,
+    outputs: list[str] | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    del outputs
+    resolved_tables = {{**TABLES, **(tables or {{}})}}
+    eff_params = {{**PARAMS, **(params or {{}})}}
+    prefix = str(eff_params.get("output_prefix", {output_prefix!r}))
+    work_outputs: dict[str, Any] = {{}}
+    for out_ds, out_short, select_sql, ref_tables in QUERIES:
+        rewritten = select_sql
+        for ref in ref_tables:
+            short = ref.split(".")[-1].lower()
+            target_ref = resolved_tables.get(ref, f"{{catalog}}.{schema_default}.{{short}}")
+            rewritten = re.sub(
+                rf"\\b{{re.escape(ref)}}\\b",
+                target_ref,
+                rewritten,
+                flags=re.IGNORECASE,
+            )
+        df = spark.sql(rewritten)
+        if "." not in out_ds or out_ds.lower().startswith("work."):
+            df.createOrReplaceTempView(out_short)
+            work_outputs[f"WORK.{{out_short.upper()}}"] = df
+        else:
+            df.write.mode("overwrite").format("delta").saveAsTable(
+                f"{{catalog}}.{{schema}}.{{prefix}}{{out_short}}"
+            )
+    return work_outputs
+'''
+
     return f'''"""Deterministically pre-compiled SAS PROC SQL from `{safe_src}` ($0 LLM tokens)."""
 
 from __future__ import annotations
@@ -257,6 +386,8 @@ from pathlib import Path
 from typing import Any
 
 QUERIES: list[tuple[str, str, str, list[str]]] = {serialized!r}
+OUTPUT_PREFIX: str = {output_prefix!r}
+TARGET_SCHEMA: str = {out_schema!r}
 
 
 def _resolve_input_csv(inputs_dir: Path, outputs_dir: Path, short_name: str) -> Path:
@@ -268,7 +399,7 @@ def _resolve_input_csv(inputs_dir: Path, outputs_dir: Path, short_name: str) -> 
     raise FileNotFoundError(f"Could not find {{short_name}}.csv in {{outputs_dir}} or {{inputs_dir}}")
 
 
-def run_databricks(spark: Any, catalog: str = {catalog_default!r}) -> Any:
+def run_databricks(spark: Any, catalog: str = {catalog_default!r}, schema: str = {out_schema!r}) -> Any:
     last_df = None
     for _out_ds, out_short, select_sql, ref_tables in QUERIES:
         rewritten = select_sql
@@ -282,7 +413,7 @@ def run_databricks(spark: Any, catalog: str = {catalog_default!r}) -> Any:
             )
         last_df = spark.sql(rewritten)
         last_df.write.mode("overwrite").format("delta").saveAsTable(
-            f"{{catalog}}.{schema_default}.{{out_short}}"
+            f"{{catalog}}.{{schema}}.{{OUTPUT_PREFIX}}{{out_short}}"
         )
     return last_df
 
@@ -332,9 +463,15 @@ class SASDeterministicPrecompiler:
         *,
         catalog: str = "enterprise_migration",
         default_schema: str = "silver_curated",
+        scratch_schema: str | None = None,
+        output_prefix: str = "",
+        module_contract: str = "dual_mode",
     ) -> None:
         self.catalog = catalog
         self.default_schema = default_schema
+        self.scratch_schema = scratch_schema
+        self.output_prefix = output_prefix
+        self.module_contract = module_contract
 
     def try_precompile(self, unit: MigrationUnit, raw_text: str | None = None) -> PrecompileResult:
         """Compile `unit` deterministically if it uses only supported mechanical SAS constructs."""
@@ -414,6 +551,9 @@ class SASDeterministicPrecompiler:
                         nodupkey=nodupkey,
                         catalog_default=self.catalog,
                         schema_default=self.default_schema,
+                        scratch_schema=self.scratch_schema,
+                        output_prefix=self.output_prefix,
+                        module_contract=self.module_contract,
                     )
                     ast.parse(code)
                     tag = "PROC_SORT_NODUPKEY" if nodupkey else "PROC_SORT"
@@ -469,6 +609,9 @@ class SASDeterministicPrecompiler:
                     queries=queries,
                     catalog_default=self.catalog,
                     schema_default=self.default_schema,
+                    scratch_schema=self.scratch_schema,
+                    output_prefix=self.output_prefix,
+                    module_contract=self.module_contract,
                 )
                 ast.parse(code)
                 return PrecompileResult(
@@ -520,6 +663,9 @@ class SASDeterministicPrecompiler:
                     queries=[(out_ds, sel_sql, refs)],
                     catalog_default=self.catalog,
                     schema_default=self.default_schema,
+                    scratch_schema=self.scratch_schema,
+                    output_prefix=self.output_prefix,
+                    module_contract=self.module_contract,
                 )
                 ast.parse(code)
                 return PrecompileResult(

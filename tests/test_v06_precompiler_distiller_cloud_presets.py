@@ -198,6 +198,7 @@ async def test_orchestrator_uses_zero_llm_calls_for_precompilable_unit(tmp_path:
         golden_baselines_dir=baselines,
         state_db_path=tmp_path / "state.db",
     )
+    cfg.databricks.execution_mode = "local_python"
     src_plugin = registry.get_source("sas")
     plan = DAGWavePlanner().build_plan(
         project_name="zero-token-proof",
@@ -380,7 +381,7 @@ def test_azure_openai_aws_bedrock_and_vertex_ai_presets(monkeypatch: pytest.Monk
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="Missing Gemini API key"):
-        create_backend(ModelConfig())
+        create_backend(ModelConfig(gateway=GatewayConfig(provider="gemini_interactions")))
 
     monkeypatch.delenv("ENTERPRISE_AI_GATEWAY_URL", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)

@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/stratashift.svg)](https://pypi.org/project/stratashift/)
-[![Version](https://img.shields.io/badge/version-v0.9.4-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
+[![Version](https://img.shields.io/badge/version-v0.9.5-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
 
 **Open-source, model-agnostic SAS → Databricks Migration Engine, Mixed-Estate Control Plane, and Auditable Data Parity Proof Platform.**
 

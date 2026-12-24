@@ -34,6 +34,7 @@ from stratashift.models import (
     SwarmTaskEvent,
     UnitStatus,
 )
+from stratashift.parity.verifier import sanitize_certificate_for_prompt
 from stratashift.state import StateStore
 
 VerifyUnitCallback = Callable[[MigrationUnit, GeneratedArtifact], Awaitable[list[ParityCertificate]]]
@@ -65,17 +66,43 @@ class WorkerOutcome:
     output_tokens: int = 0
 
 
-HYDROGEN_SYSTEM_PROMPT = """You are a Gemini 4 Hydrogen specialist migration subagent inside StrataShift.
-You operate under the global ArchitectureContract issued by the primary Gemini 4 Neon architect.
+HYDROGEN_SYSTEM_PROMPT = """You are a StrataShift specialist migration subagent operating under the global ArchitectureContract.
 
 Your mission:
-1. Faithfully migrate ONE legacy data workflow unit into clean, production-grade target platform code.
+1. Faithfully migrate ONE legacy data workflow unit into clean, production-grade Databricks PySpark/SQL code.
 2. Preserve EVERY legacy semantic nuance (missing values, sort tie-breaking, BY-group RETAIN state,
    MERGE overwrite behavior, date epoch/interval boundaries, custom formats, and string trimming).
-3. Produce dual-mode Python modules that expose BOTH:
-   - `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` for instant local golden parity testing
-   - `run_databricks(spark, catalog: str)` for production Databricks Delta Lake execution
+3. Produce production Python modules that expose `run_databricks(spark, catalog: str)` for Databricks Delta Lake execution.
+   (Only emit an optional `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` when local Python/DuckDB execution is explicitly requested.)
 4. Respond ONLY with a valid JSON object matching:
+   {
+     "code": "<complete Python module source>",
+     "test_code": "<pytest unit test module source>",
+     "translation_notes": ["..."],
+     "hazards_addressed": ["HAZARD_CODE", ...]
+   }
+"""
+
+SPARK_ONLY_SYSTEM_PROMPT = """You are a StrataShift specialist migration subagent generating strict Spark-only Databricks modules.
+
+Required module contract:
+1. Expose top-level metadata constants:
+   - `TABLES: dict[str, str]` (logical legacy input table name -> target Unity Catalog table name)
+   - `OUTPUTS: list[str]` (output table names or `WORK.<MEMBER>` names produced by this unit)
+   - `PARAMS: dict[str, Any]` (configurable runtime parameters / macro defaults)
+   - `UNSUPPORTED: list[str]` (honest list of any SAS steps that cannot be converted faithfully)
+2. Expose ONE primary entrypoint (do NOT generate DuckDB / `run_local`):
+   `def run_databricks(spark, catalog: str, schema: str, tables: dict[str, str] | None = None, outputs: list[str] | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:`
+3. Output isolation:
+   - Write persistent outputs ONLY to the provided scratch `schema` (`f"{catalog}.{schema}.<output>"`).
+   - Register final `WORK` tables as Spark temporary views (`createOrReplaceTempView`) and return them in a dict keyed as `"WORK.<MEMBER>"`.
+4. Spark ANSI mode rules (MANDATORY):
+   - Use `try_divide(a, b)` for division, `try_cast(...)` / `try_to_timestamp(...)` for parsing/casting, and explicit casts in mixed-type comparisons.
+   - Always alias joined DataFrames and select columns explicitly to avoid ambiguous column references.
+   - NEVER use `eval(...)` or `exec(...)`.
+5. Honest gaps:
+   - If a SAS step or PROC cannot be faithfully converted with verified semantics, DO NOT guess — list it in `UNSUPPORTED` and raise `NotImplementedError("<clear reason>")` at that step.
+6. Respond ONLY with a valid JSON object matching:
    {
      "code": "<complete Python module source>",
      "test_code": "<pytest unit test module source>",
@@ -212,6 +239,16 @@ class HydrogenWorker:
             "golden schemas or `shared/sas_compat.py`. Return ONLY the JSON artifact."
         )
 
+    def _system_prompt(self) -> str:
+        if self.config.databricks.module_contract == "spark_only":
+            return SPARK_ONLY_SYSTEM_PROMPT
+        if self.config.databricks.execution_mode in ("local_python", "local_duckdb"):
+            return (
+                HYDROGEN_SYSTEM_PROMPT
+                + "\nLocal parity mode is active: also include `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]`.\n"
+            )
+        return HYDROGEN_SYSTEM_PROMPT
+
     def _build_repair_prompt(
         self,
         unit: MigrationUnit,
@@ -221,26 +258,15 @@ class HydrogenWorker:
         failed_certs: list[ParityCertificate],
         attempt: int,
     ) -> str:
-        diagnostics = []
-        for cert in failed_certs:
-            samples = [s.model_dump(mode="json") for s in cert.diff_samples[:10]]
-            col_issues = [
-                c.model_dump(mode="json") for c in cert.column_diffs if not c.passed
-            ]
-            diagnostics.append(
-                {
-                    "dataset": cert.dataset_name,
-                    "overall_score": cert.overall_score,
-                    "legacy_rows": cert.legacy_row_count,
-                    "target_rows": cert.target_row_count,
-                    "missing_in_target": cert.missing_in_target_count,
-                    "extra_in_target": cert.extra_in_target_count,
-                    "mismatched_cells": cert.mismatched_cell_count,
-                    "summary": cert.diagnostic_summary,
-                    "failing_columns": col_issues,
-                    "sample_diffs": samples,
-                }
+        share_samples = self.config.models.share_data_samples
+        diagnostics = [
+            sanitize_certificate_for_prompt(
+                cert,
+                share_data_samples=share_samples,
+                key_columns=self.config.dataset_keys.get(cert.dataset_name),
             )
+            for cert in failed_certs
+        ]
 
         return (
             f"## AUTONOMOUS PARITY REPAIR (Attempt {attempt}) for `{unit.unit_id}`\n\n"
@@ -290,7 +316,7 @@ class HydrogenWorker:
             response = await self.backend.run_agent(
                 model=self.config.models.worker_model,
                 thinking_level=self.config.models.worker_thinking_level,
-                system_instruction=HYDROGEN_SYSTEM_PROMPT,
+                system_instruction=self._system_prompt(),
                 prompt=prompt,
                 tools=tools,
                 max_turns=self.config.swarm.max_tool_turns_per_agent,

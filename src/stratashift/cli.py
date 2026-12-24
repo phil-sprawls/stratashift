@@ -74,8 +74,6 @@ from stratashift.probe import (
 from stratashift.reporting import ReportGenerator, generate_discovery_html
 from stratashift.state import StateStore
 
-load_local_env()
-
 app = typer.Typer(
     name="stratashift",
     help=(
@@ -85,6 +83,20 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+@app.callback()
+def main_callback(
+    env_file: Path | None = typer.Option(
+        None,
+        "--env-file",
+        exists=True,
+        help="Opt-in .env file to load before running the command (never auto-loaded at import time).",
+    ),
+) -> None:
+    """Global CLI options for StrataShift."""
+    if env_file is not None:
+        load_local_env(env_file)
 
 
 def _load_config(config_path: Path | None, **overrides: object) -> MigrationConfig:
@@ -1268,10 +1280,31 @@ def precompile_cmd(
     out_dir: Path = typer.Option(Path("./precompiled_out"), "--out-dir", "-o"),
     catalog: str = typer.Option("enterprise_migration", "--catalog"),
     schema: str = typer.Option("silver_curated", "--schema"),
+    scratch_schema: str | None = typer.Option(
+        None,
+        "--scratch-schema",
+        help="Optional scratch schema where output tables are written instead of --schema.",
+    ),
+    output_prefix: str = typer.Option(
+        "",
+        "--output-prefix",
+        help="Optional prefix prepended to output table names (e.g. 'dev_' or 'stg_').",
+    ),
+    module_contract: str = typer.Option(
+        "dual_mode",
+        "--module-contract",
+        help="'dual_mode' (run_databricks + run_local) or 'spark_only' (TABLES/OUTPUTS/PARAMS/UNSUPPORTED + run_databricks).",
+    ),
 ) -> None:
     """Deterministically compile mechanical SAS units (PROC FORMAT/SORT/SQL/DATA subset) for $0 LLM tokens."""
     units = registry.get_source("sas").discover(source_dir)
-    compiler = SASDeterministicPrecompiler(catalog=catalog, default_schema=schema)
+    compiler = SASDeterministicPrecompiler(
+        catalog=catalog,
+        default_schema=schema,
+        scratch_schema=scratch_schema,
+        output_prefix=output_prefix,
+        module_contract=module_contract,
+    )
     jobs_dir = out_dir / "jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1817,8 +1850,13 @@ def init_agent_cmd(
         "--offline-only/--allow-llm",
         help="Default ON: instruct the coding agent to run StrataShift with STRATASHIFT_OFFLINE_ONLY=1 (coding agent acts as sole LLM).",
     ),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Write planned project-level files to disk (default is dry-run diff preview + admin snippet for managed enterprises).",
+    ),
 ) -> None:
-    """Scaffold non-destructive, probe-adaptive StrataShift rules & slash commands for any coding agent."""
+    """Scaffold non-destructive, project-level StrataShift rules & slash commands (dry-run diff by default; pass --apply to write)."""
     try:
         agent_target = AgentTarget(agent.strip().lower())
     except ValueError as exc:
@@ -1851,19 +1889,41 @@ def init_agent_cmd(
         catalog=catalog,
         legacy_paths=flat_legacy,
         include_mcp=mcp,
+        dry_run=not apply,
     )
 
-    files_summary = "\n".join(f"  • {f}" for f in result.files_written)
+    mode_label = "[bold yellow]DRY-RUN (no files written; pass --apply to write)[/bold yellow]" if result.dry_run else "[bold green]APPLIED (project-level files only)[/bold green]"
+    files_list = result.planned_files if result.dry_run else result.files_written
+    files_summary = "\n".join(f"  • {f}" for f in files_list)
     steps_summary = "\n".join(f"  {i}. {s}" for i, s in enumerate(result.next_steps, 1))
     console.print(
         Panel.fit(
+            f"Mode             : {mode_label}\n"
             f"Target Agent     : [bold cyan]{result.agent.value}[/bold cyan]  |  "
             f"Probe-Adapted : [bold green]{'YES' if result.probe_adapted else 'NO (universal)'}[/bold green]  |  "
             f"Offline-Only : [bold]{'YES' if result.offline_only else 'NO'}[/bold]\n"
             f"Legacy Boundary  : {', '.join(result.legacy_paths) if result.legacy_paths else 'none'}\n"
-            f"Files Written ({len(result.files_written)}):\n{files_summary}\n\n"
+            f"Project Files ({len(files_list)}):\n{files_summary}\n\n"
             f"[bold]Next Steps:[/bold]\n{steps_summary}",
             title=f"StrataShift Agent Quarterback Onboarding (v{__version__})",
+        )
+    )
+    if result.dry_run:
+        for rel_path, diff_txt in result.planned_diffs.items():
+            preview_lines = diff_txt.splitlines()[:24]
+            suffix = "\n... (truncated)" if len(diff_txt.splitlines()) > 24 else ""
+            console.print(
+                Panel(
+                    "\n".join(preview_lines) + suffix,
+                    title=f"Planned Diff: {rel_path}",
+                    border_style="dim",
+                )
+            )
+    console.print(
+        Panel(
+            result.admin_snippet,
+            title="Admin Snippet (Copy/Paste for Managed Enterprise Approval)",
+            border_style="cyan",
         )
     )
 

@@ -16,6 +16,7 @@ Architecture:
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from enum import Enum
@@ -30,6 +31,29 @@ from stratashift.models import EnvironmentProfile
 BEGIN_MARKER = "<!-- stratashift:begin -->"
 END_MARKER = "<!-- stratashift:end -->"
 
+_FORBIDDEN_SETTINGS_NAMES = frozenset(
+    {
+        "settings.json",
+        "settings.local.json",
+        "permissions.json",
+        "config.json",
+    }
+)
+
+
+def _assert_project_only_path(root: Path, dest: Path) -> None:
+    """Guarantee `init-agent` writes ONLY project-level files and NEVER agent settings/permission files."""
+    resolved_root = root.resolve()
+    resolved_dest = dest.resolve()
+    try:
+        resolved_dest.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ValueError(f"Refusing to write outside project root: {dest}") from exc
+    if resolved_dest.name.lower() in _FORBIDDEN_SETTINGS_NAMES:
+        raise ValueError(
+            f"Refusing to touch managed agent settings/permission file: {dest.name}"
+        )
+
 
 class AgentTarget(str, Enum):
     """Supported coding-agent ecosystems for `stratashift init-agent`."""
@@ -42,15 +66,19 @@ class AgentTarget(str, Enum):
 
 
 class AgentInitResult(BaseModel):
-    """Summary of files generated or updated by `stratashift init-agent`."""
+    """Summary of files planned or written by `stratashift init-agent`."""
 
     target_dir: str
     agent: AgentTarget
     stratashift_version: str = __version__
+    dry_run: bool = False
     probe_adapted: bool = False
     offline_only: bool = True
     legacy_paths: list[str] = Field(default_factory=list)
     files_written: list[str] = Field(default_factory=list)
+    planned_files: list[str] = Field(default_factory=list)
+    planned_diffs: dict[str, str] = Field(default_factory=dict)
+    admin_snippet: str = ""
     mcp_configured: bool = False
     next_steps: list[str] = Field(default_factory=list)
 
@@ -381,13 +409,11 @@ Execute these steps:
     }
 
 
-def _update_fenced_file(path: Path, body: str) -> None:
-    """Idempotently write or update a fenced StrataShift section without clobbering user content."""
+def _compute_fenced_content(path: Path, body: str) -> str:
+    """Compute idempotent fenced StrataShift content without modifying disk."""
     fenced = f"{BEGIN_MARKER}\n{body.rstrip()}\n{END_MARKER}\n"
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(fenced, encoding="utf-8")
-        return
+        return fenced
 
     existing = path.read_text(encoding="utf-8", errors="replace")
     if BEGIN_MARKER in existing and END_MARKER in existing:
@@ -395,15 +421,13 @@ def _update_fenced_file(path: Path, body: str) -> None:
             re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER) + r"\n?",
             flags=re.DOTALL,
         )
-        updated = pattern.sub(lambda _m: fenced, existing, count=1)
-        path.write_text(updated, encoding="utf-8")
-    else:
-        sep = "\n\n---\n\n" if existing.strip() else ""
-        path.write_text(existing.rstrip() + sep + fenced, encoding="utf-8")
+        return pattern.sub(lambda _m: fenced, existing, count=1)
+    sep = "\n\n---\n\n" if existing.strip() else ""
+    return existing.rstrip() + sep + fenced
 
 
-def _merge_mcp_json(mcp_path: Path, *, offline_only: bool) -> None:
-    """Safely add/update only the `stratashift` server entry in `.mcp.json`."""
+def _compute_merged_mcp_json(mcp_path: Path, *, offline_only: bool) -> str:
+    """Compute safely merged `.mcp.json` content containing `stratashift` without modifying disk."""
     data: dict[str, Any] = {}
     if mcp_path.exists():
         try:
@@ -427,8 +451,70 @@ def _merge_mcp_json(mcp_path: Path, *, offline_only: bool) -> None:
         "args": ["mcp-serve"],
         "env": env_block,
     }
-    mcp_path.parent.mkdir(parents=True, exist_ok=True)
-    mcp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return json.dumps(data, indent=2) + "\n"
+
+
+def _build_unified_diff(path: Path, new_content: str, *, root: Path) -> str:
+    rel = str(path.resolve().relative_to(root.resolve())).replace("\\", "/")
+    old_lines = (
+        path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        if path.exists()
+        else []
+    )
+    new_lines = new_content.splitlines(keepends=True)
+    diff = difflib.unified_diff(
+        old_lines,
+        new_lines,
+        fromfile=f"a/{rel}" if path.exists() else "/dev/null",
+        tofile=f"b/{rel}",
+        n=2,
+    )
+    return "".join(diff)
+
+
+def _render_admin_snippet(
+    *,
+    agent: AgentTarget,
+    include_mcp: bool,
+    offline_only: bool,
+    legacy_paths: list[str],
+    probe_adapted: bool,
+) -> str:
+    """Produce a concise copy-paste command/config snippet for managed-enterprise admins."""
+    flags = [f"--agent {agent.value}", "--apply"]
+    if probe_adapted:
+        flags.append("--probe")
+    if not offline_only:
+        flags.append("--allow-llm")
+    if legacy_paths:
+        flags.append(f"--legacy-paths {','.join(legacy_paths)}")
+    if include_mcp:
+        flags.append("--mcp")
+    cmd = f"stratashift init-agent {' '.join(flags)}"
+    lines = [
+        "# Managed Enterprise Admin Snippet (project-level files only; touches NO agent settings/permissions)",
+        cmd,
+    ]
+    if include_mcp:
+        env_part = ',\n          "STRATASHIFT_OFFLINE_ONLY": "1"' if offline_only else ""
+        lines.extend(
+            [
+                "",
+                "# Optional project .mcp.json entry (review & commit via PR):",
+                '{',
+                '  "mcpServers": {',
+                '    "stratashift": {',
+                '      "command": "stratashift",',
+                '      "args": ["mcp-serve"],',
+                '      "env": {',
+                f'        "PYTHONUNBUFFERED": "1"{env_part}',
+                '      }',
+                '    }',
+                '  }',
+                '}',
+            ]
+        )
+    return "\n".join(lines)
 
 
 def generate_agent_onboarding(
@@ -440,10 +526,15 @@ def generate_agent_onboarding(
     catalog: str | None = None,
     legacy_paths: list[str] | None = None,
     include_mcp: bool = False,
+    dry_run: bool = False,
 ) -> AgentInitResult:
-    """Write non-destructive, probe-adaptive StrataShift rules & commands into `target_dir`."""
+    """Plan (and when `dry_run=False`, write) non-destructive project-level StrataShift rules & commands.
+
+    Strictly project-level only: never touches user/global agent settings or permission files.
+    """
     root = Path(target_dir).resolve()
-    root.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        root.mkdir(parents=True, exist_ok=True)
     cleaned_legacy = [p.strip() for p in (legacy_paths or []) if p.strip()]
 
     rules_body = render_universal_rules(
@@ -454,7 +545,7 @@ def generate_agent_onboarding(
         include_header=True,
     )
 
-    written: list[str] = []
+    planned: list[tuple[Path, str]] = []
     targets: set[AgentTarget] = (
         {AgentTarget.CLAUDE, AgentTarget.CURSOR, AgentTarget.COPILOT, AgentTarget.AGENTS}
         if agent == AgentTarget.ALL
@@ -462,73 +553,86 @@ def generate_agent_onboarding(
     )
 
     if AgentTarget.CLAUDE in targets:
-        rule_file = root / ".claude" / "rules" / "stratashift.md"
-        rule_file.parent.mkdir(parents=True, exist_ok=True)
-        rule_file.write_text(rules_body, encoding="utf-8")
-        written.append(str(rule_file))
-
+        planned.append((root / ".claude" / "rules" / "stratashift.md", rules_body))
         cmd_dir = root / ".claude" / "commands"
-        cmd_dir.mkdir(parents=True, exist_ok=True)
         for fname, content in _render_claude_commands(offline_only=offline_only).items():
-            cpath = cmd_dir / fname
-            cpath.write_text(content, encoding="utf-8")
-            written.append(str(cpath))
+            planned.append((cmd_dir / fname, content))
 
     if AgentTarget.CURSOR in targets:
-        cursor_file = root / ".cursor" / "rules" / "stratashift.mdc"
-        cursor_file.parent.mkdir(parents=True, exist_ok=True)
         frontmatter = (
             "---\n"
             "description: StrataShift deterministic SAS-to-Databricks migration & parity verification rules\n"
             "alwaysApply: true\n"
             "---\n\n"
         )
-        cursor_file.write_text(frontmatter + rules_body, encoding="utf-8")
-        written.append(str(cursor_file))
+        planned.append((root / ".cursor" / "rules" / "stratashift.mdc", frontmatter + rules_body))
 
     if AgentTarget.COPILOT in targets:
-        copilot_file = root / ".github" / "instructions" / "stratashift.instructions.md"
-        copilot_file.parent.mkdir(parents=True, exist_ok=True)
         frontmatter = (
             "---\n"
             'applyTo: "**"\n'
             "---\n\n"
         )
-        copilot_file.write_text(frontmatter + rules_body, encoding="utf-8")
-        written.append(str(copilot_file))
+        planned.append(
+            (root / ".github" / "instructions" / "stratashift.instructions.md", frontmatter + rules_body)
+        )
 
     if AgentTarget.AGENTS in targets:
         agents_file = root / "AGENTS.md"
-        _update_fenced_file(agents_file, rules_body)
-        written.append(str(agents_file))
+        planned.append((agents_file, _compute_fenced_content(agents_file, rules_body)))
 
     mcp_configured = False
     if include_mcp:
         mcp_path = root / ".mcp.json"
-        _merge_mcp_json(mcp_path, offline_only=offline_only)
-        written.append(str(mcp_path))
-        mcp_configured = True
+        planned.append((mcp_path, _compute_merged_mcp_json(mcp_path, offline_only=offline_only)))
+        mcp_configured = not dry_run
+
+    planned_files: list[str] = []
+    planned_diffs: dict[str, str] = {}
+    written: list[str] = []
+
+    for dest, new_content in planned:
+        _assert_project_only_path(root, dest)
+        rel_key = str(dest.resolve().relative_to(root)).replace("\\", "/")
+        planned_files.append(str(dest))
+        planned_diffs[rel_key] = _build_unified_diff(dest, new_content, root=root)
+        if not dry_run:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(new_content, encoding="utf-8")
+            written.append(str(dest))
+
+    admin_snippet = _render_admin_snippet(
+        agent=agent,
+        include_mcp=include_mcp,
+        offline_only=offline_only,
+        legacy_paths=cleaned_legacy,
+        probe_adapted=profile is not None,
+    )
 
     next_steps: list[str] = []
-    if AgentTarget.CLAUDE in targets:
-        next_steps.append(
-            "Launch Claude Code in this directory and run: /stratashift-start <path_to_sas_folder>"
-        )
-        next_steps.append(
-            "Your existing CLAUDE.md was left untouched — Claude Code auto-loads .claude/rules/stratashift.md."
-        )
-    if AgentTarget.CURSOR in targets:
-        next_steps.append(
-            "Open this directory in Cursor — .cursor/rules/stratashift.mdc applies automatically."
-        )
-    if AgentTarget.COPILOT in targets:
-        next_steps.append(
-            "GitHub Copilot auto-loads .github/instructions/stratashift.instructions.md."
-        )
-    if AgentTarget.AGENTS in targets:
-        next_steps.append(
-            "Generic AGENTS.md coding agents (Codex, Antigravity, etc.) will pick up the fenced StrataShift section."
-        )
+    if dry_run:
+        next_steps.append("Dry-run only: no files were written. Re-run with --apply to write project-level files.")
+        next_steps.append("Or hand the printed Admin Snippet to your enterprise repo maintainer / PR workflow.")
+    else:
+        if AgentTarget.CLAUDE in targets:
+            next_steps.append(
+                "Launch Claude Code in this directory and run: /stratashift-start <path_to_sas_folder>"
+            )
+            next_steps.append(
+                "Your existing CLAUDE.md and agent settings/permissions were left untouched."
+            )
+        if AgentTarget.CURSOR in targets:
+            next_steps.append(
+                "Open this directory in Cursor — .cursor/rules/stratashift.mdc applies automatically."
+            )
+        if AgentTarget.COPILOT in targets:
+            next_steps.append(
+                "GitHub Copilot auto-loads .github/instructions/stratashift.instructions.md."
+            )
+        if AgentTarget.AGENTS in targets:
+            next_steps.append(
+                "Generic AGENTS.md coding agents (Codex, Antigravity, etc.) will pick up the fenced StrataShift section."
+            )
     if profile is None:
         next_steps.append(
             "Re-run with --probe anytime to stamp live Databricks, scheduler, proxy, and Git/CI guardrails."
@@ -537,10 +641,14 @@ def generate_agent_onboarding(
     return AgentInitResult(
         target_dir=str(root),
         agent=agent,
+        dry_run=dry_run,
         probe_adapted=profile is not None,
         offline_only=offline_only,
         legacy_paths=cleaned_legacy,
         files_written=written,
+        planned_files=planned_files,
+        planned_diffs=planned_diffs,
+        admin_snippet=admin_snippet,
         mcp_configured=mcp_configured,
         next_steps=next_steps,
     )

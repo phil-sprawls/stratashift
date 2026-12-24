@@ -787,11 +787,12 @@ def build_adapted_config(
             )
         )
     else:
-        # Zero-LLM / BYO-MCP mode defaults to dry_run=True so accidental unapproved calls cannot occur
+        # Zero-LLM / BYO-MCP mode defaults to dry_run=True and provider="none" (fail-closed)
         models = ModelConfig(
             dry_run=True,
+            allow_external_llm=False,
             gateway=GatewayConfig(
-                provider="gemini_interactions",
+                provider="none",
                 ca_bundle_path=profile.detected_ca_bundle,
             ),
         )
