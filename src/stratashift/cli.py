@@ -11,6 +11,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from stratashift import __version__
+from stratashift.agent_init import (
+    AgentTarget,
+    generate_agent_onboarding,
+    load_probe_profile,
+)
 from stratashift.agents.dry_run_backend import DryRunDeterministicBackend
 from stratashift.agents.gemini_runtime import AgentBackend, create_backend
 from stratashift.agents.neon_orchestrator import NeonOrchestrator
@@ -1747,6 +1752,118 @@ def uat_pack_cmd(
             f"Local CLI Scripts: {rep.artifacts['ps1']} | {rep.artifacts['sh']}\n"
             f"Sign-Off YAML    : {rep.artifacts['signoff_yaml']}",
             title=f"StrataShift Process-Owner UAT Pack ({rep.pack_id})",
+        )
+    )
+
+
+@app.command("init-agent")
+def init_agent_cmd(
+    target_dir: Path = typer.Option(
+        Path("."),
+        "--dir",
+        "-d",
+        help="Workspace directory where coding-agent rules/commands will be scaffolded.",
+    ),
+    agent: str = typer.Option(
+        "claude",
+        "--agent",
+        "-a",
+        help="Target coding agent: 'claude', 'cursor', 'copilot', 'agents', or 'all'.",
+    ),
+    probe: bool = typer.Option(
+        False,
+        "--probe",
+        help="Run a live read-only EnvironmentProber scan and stamp auto-adapted enterprise guardrails.",
+    ),
+    offline_probe: bool = typer.Option(
+        False,
+        "--offline-probe",
+        help="When combined with --probe, skip live Databricks/network checks (local toolchain & config only).",
+    ),
+    from_probe: Path | None = typer.Option(
+        None,
+        "--from-probe",
+        exists=True,
+        help="Path to an existing `stratashift probe --json-out` profile JSON to adapt agent rules.",
+    ),
+    scan_dir: Path | None = typer.Option(
+        None,
+        "--scan-dir",
+        help="Optional directory scanned during --probe to detect Git/CI and scheduler exports.",
+    ),
+    profile_name: str | None = typer.Option(
+        None,
+        "--profile",
+        help="Optional ~/.databrickscfg profile used during --probe.",
+    ),
+    catalog: str | None = typer.Option(
+        None,
+        "--catalog",
+        help="Optional default Unity Catalog target name to include in agent rules.",
+    ),
+    legacy_paths: list[str] | None = typer.Option(
+        None,
+        "--legacy-paths",
+        "-l",
+        help="Comma-separated or repeatable workspace paths to older internal migration scripts (marks them read-only reference so the agent won't anchor on them).",
+    ),
+    mcp: bool = typer.Option(
+        False,
+        "--mcp",
+        help="Also create/merge a `.mcp.json` entry pointing to `stratashift mcp-serve`.",
+    ),
+    offline_only: bool = typer.Option(
+        True,
+        "--offline-only/--allow-llm",
+        help="Default ON: instruct the coding agent to run StrataShift with STRATASHIFT_OFFLINE_ONLY=1 (coding agent acts as sole LLM).",
+    ),
+) -> None:
+    """Scaffold non-destructive, probe-adaptive StrataShift rules & slash commands for any coding agent."""
+    try:
+        agent_target = AgentTarget(agent.strip().lower())
+    except ValueError as exc:
+        raise typer.BadParameter(
+            "Invalid agent. Choose 'claude', 'cursor', 'copilot', 'agents', or 'all'."
+        ) from exc
+
+    env_profile = None
+    if from_probe is not None:
+        env_profile = load_probe_profile(from_probe)
+    elif probe:
+        prober = EnvironmentProber(
+            databricks_profile=profile_name,
+            offline=offline_probe,
+            scan_dir=scan_dir or target_dir,
+        )
+        env_profile = prober.probe()
+
+    flat_legacy: list[str] = []
+    for item in legacy_paths or []:
+        for part in item.split(","):
+            if part.strip():
+                flat_legacy.append(part.strip())
+
+    result = generate_agent_onboarding(
+        target_dir=target_dir,
+        agent=agent_target,
+        profile=env_profile,
+        offline_only=offline_only,
+        catalog=catalog,
+        legacy_paths=flat_legacy,
+        include_mcp=mcp,
+    )
+
+    files_summary = "\n".join(f"  • {f}" for f in result.files_written)
+    steps_summary = "\n".join(f"  {i}. {s}" for i, s in enumerate(result.next_steps, 1))
+    console.print(
+        Panel.fit(
+            f"Target Agent     : [bold cyan]{result.agent.value}[/bold cyan]  |  "
+            f"Probe-Adapted : [bold green]{'YES' if result.probe_adapted else 'NO (universal)'}[/bold green]  |  "
+            f"Offline-Only : [bold]{'YES' if result.offline_only else 'NO'}[/bold]\n"
+            f"Legacy Boundary  : {', '.join(result.legacy_paths) if result.legacy_paths else 'none'}\n"
+            f"Files Written ({len(result.files_written)}):\n{files_summary}\n\n"
+            f"[bold]Next Steps:[/bold]\n{steps_summary}",
+            title=f"StrataShift Agent Quarterback Onboarding (v{__version__})",
         )
     )
 

@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/stratashift.svg)](https://pypi.org/project/stratashift/)
-[![Version](https://img.shields.io/badge/version-v0.9.3-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
+[![Version](https://img.shields.io/badge/version-v0.9.4-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
 
 **Open-source, model-agnostic SAS → Databricks Migration Engine, Mixed-Estate Control Plane, and Auditable Data Parity Proof Platform.**
 
@@ -54,8 +54,13 @@ Inspects local toolchains, corporate TLS CA bundles, proxies, Databricks RBAC/wa
 stratashift probe --interactive \
   --scan-dir ./my_sas_estate \
   --out-config migration.adapted.yaml \
+  --json-out probe_report.json \
   --env-out .env \
   --html-out readiness.html
+
+# Optional: Scaffold non-destructive, probe-adapted rules & slash commands for your coding agent
+# (Claude Code, Cursor, GitHub Copilot, Codex/AGENTS.md — works in any enterprise environment)
+stratashift init-agent --agent claude --from-probe probe_report.json --mcp
 ```
 
 ### 3. Zero-LLM Phase 0: Discover, Catalog Wave -1 Roots & Prune Dead Scope
@@ -129,7 +134,7 @@ stratashift dossier --state-db .stratashift/state.db --framework SR_11_7 --out-d
 
 | Phase | Capabilities | Requires LLM? | Key Commands |
 |---|---|---:|---|
-| **Setup & Adaptation** | Read-only stack probe, interactive wizard, TLS/proxy/auth diagnostics, scheduler/Git/wheelhouse detection | **No** | `probe [--interactive]` |
+| **Setup & Adaptation** | Read-only stack probe, interactive wizard, TLS/proxy/auth diagnostics, scheduler/Git/wheelhouse detection, probe-adaptive coding-agent onboarding | **No** | `probe [--interactive]`, `init-agent` |
 | **Wave -1 Roots & Pruning** | External DB/UNC root catalog, owner-only handoff routing, `MPRINT` macro expansion, 12-month forensic pruning | **No** | `sources`, `mprint`, `prune`, `excel-bridge` |
 | **Conversion** | `$0` deterministic pre-compiler, rule distillation (`shared/sas_compat.py`), `.egp` unpacker, Notebook Mode, Hydrogen/Neon swarm | Optional (complex SAS only) | `precompile`, `migrate`, `notebook convert`, `egp-extract`, `rules` |
 | **Orchestration** | Dual-mode Scheduler Bridge (AutoSys JIL, Control-M XML, WinTask XML, Crontab, Universal CSV/YAML → Serverless DABs & Coexistence wrappers) | **No** | `schedule parse`, `schedule bridge` |
@@ -160,8 +165,8 @@ Explore standalone zero-server HTML reports included in the repository:
 - [docs/v05_forensic_pruning_demo.html](docs/v05_forensic_pruning_demo.html) — Kill-Before-Convert CFO Pruning Scorecard
 - [docs/redteam_hardening_report.html](docs/redteam_hardening_report.html) — 8-Vector Adversarial Red-Team Hardening Report
 
-### Built-In MCP Server (18 Tools for Claude Code, Cursor & Antigravity)
-Launch the zero-dependency JSON-RPC 2.0 stdio MCP server via `stratashift mcp-serve` to expose discovery, SAS log/MPRINT analysis, Excel bridge, parity (`verify`, `spark-parity-sql`, `verify-stat`), root sources, shadow burn-in, forensic pruning, deterministic pre-compilation, self-service notebook conversion, scheduler bridge, Entra ID UC grants, UAT packs, and compliance dossiers directly to your approved coding agent. See [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md).
+### Built-In MCP Server (19 Tools for Claude Code, Cursor & Antigravity)
+Launch the zero-dependency JSON-RPC 2.0 stdio MCP server via `stratashift mcp-serve` to expose discovery, SAS log/MPRINT analysis, Excel bridge, parity (`verify`, `spark-parity-sql`, `verify-stat`), root sources, shadow burn-in, forensic pruning, deterministic pre-compilation, self-service notebook conversion, scheduler bridge, Entra ID UC grants, UAT packs, compliance dossiers, and coding-agent onboarding (`stratashift_init_agent`) directly to your approved coding agent. See [docs/AGENT_QUARTERBACK_QUICKSTART.md](docs/AGENT_QUARTERBACK_QUICKSTART.md), [AGENTS.md](AGENTS.md), and [CLAUDE.md](CLAUDE.md).
 
 ---
 

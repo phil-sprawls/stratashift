@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from stratashift import __version__
+from stratashift.agent_init import (
+    AgentTarget,
+    generate_agent_onboarding,
+    load_probe_profile,
+)
 from stratashift.compat.precompiler import SASDeterministicPrecompiler
 from stratashift.governance import (
     ForensicPruner,
@@ -27,7 +32,7 @@ from stratashift.governance import (
     load_ownership_overlay,
     load_runtime_telemetry,
 )
-from stratashift.models import ComplianceFramework, OrchestrationMode
+from stratashift.models import ComplianceFramework, EnvironmentProfile, OrchestrationMode
 from stratashift.notebook import SelfServiceSession, parse_user_table_mapping
 from stratashift.parity.engine import ParityEngine, load_parity_waivers
 from stratashift.parity.loaders import load_dataset
@@ -367,6 +372,36 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["state_db", "output_dir"],
         },
     },
+    {
+        "name": "stratashift_init_agent",
+        "description": (
+            "Scaffold non-destructive, probe-adaptive StrataShift operating rules, slash commands, and optional "
+            ".mcp.json into a workspace for Claude Code, Cursor, GitHub Copilot, or generic AGENTS.md coding agents."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_dir": {"type": "string", "description": "Workspace directory to initialize."},
+                "agent": {
+                    "type": "string",
+                    "default": "claude",
+                    "description": "'claude', 'cursor', 'copilot', 'agents', or 'all'.",
+                },
+                "probe": {"type": "boolean", "default": False},
+                "offline_probe": {"type": "boolean", "default": True},
+                "from_probe": {"type": "string", "description": "Optional probe JSON file path."},
+                "catalog": {"type": "string"},
+                "legacy_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Older workspace migration script paths to mark read-only reference.",
+                },
+                "include_mcp": {"type": "boolean", "default": False},
+                "offline_only": {"type": "boolean", "default": True},
+            },
+            "required": ["target_dir"],
+        },
+    },
 ]
 
 
@@ -687,6 +722,28 @@ class StrataShiftMCPServer:
                 default_catalog=str(arguments.get("catalog", "enterprise_migration")),
             )
             return uat_rep.model_dump(mode="json")
+
+        if name == "stratashift_init_agent":
+            target_dir = Path(arguments["target_dir"])
+            agent_target = AgentTarget(str(arguments.get("agent", "claude")).strip().lower())
+            init_env_profile: EnvironmentProfile | None = None
+            if arguments.get("from_probe"):
+                init_env_profile = load_probe_profile(Path(arguments["from_probe"]))
+            elif bool(arguments.get("probe", False)):
+                init_env_profile = EnvironmentProber(
+                    offline=bool(arguments.get("offline_probe", True)),
+                    scan_dir=target_dir,
+                ).probe()
+            init_res = generate_agent_onboarding(
+                target_dir=target_dir,
+                agent=agent_target,
+                profile=init_env_profile,
+                offline_only=bool(arguments.get("offline_only", True)),
+                catalog=arguments.get("catalog"),
+                legacy_paths=list(arguments.get("legacy_paths") or []),
+                include_mcp=bool(arguments.get("include_mcp", False)),
+            )
+            return init_res.model_dump(mode="json")
 
         raise ValueError(f"Unknown MCP tool: {name}")
 
