@@ -172,13 +172,14 @@ def _infer_column_types_and_profiles(
     return profiles
 
 
-def _canonical_col_sql(col: str, col_type: str) -> str:
+def _canonical_col_sql(col: str, col_type: str, *, precision: int = 6) -> str:
     qc = _q(col)
     if col_type == "numeric":
+        zero_str = "0" if precision <= 0 else ("0." + "0" * precision)
         return (
             f"CASE WHEN {qc} IS NULL THEN '<NULL>' "
-            f"WHEN ABS(ROUND(TRY_CAST({qc} AS DOUBLE), 6)) = 0 THEN '0.000000' "
-            f"ELSE printf('%.6f', ROUND(TRY_CAST({qc} AS DOUBLE), 6)) END"
+            f"WHEN ABS(ROUND(TRY_CAST({qc} AS DOUBLE), {precision})) = 0 THEN '{zero_str}' "
+            f"ELSE printf('%.{precision}f', ROUND(TRY_CAST({qc} AS DOUBLE), {precision})) END"
         )
     return f"COALESCE({qc}, '<NULL>')"
 
@@ -336,7 +337,7 @@ def compare_files_duckdb(
             details={"legacy_rows": leg_row_count, "target_rows": tgt_row_count, "engine": "duckdb"},
         )
 
-        # ---------------- Tier 3: Vectorized Key-Aligned Reconciliation ----------------
+        # ---------------- Tier 3: Vectorized Key-Aligned OR Whole-Row Reconciliation ----------------
         resolved_keys: list[str] = []
         if key_columns:
             resolved_keys = [
@@ -344,9 +345,17 @@ def compare_files_duckdb(
                 for k in key_columns
                 if (k.strip().lower() if config.case_insensitive_columns else k.strip()) in common_cols
             ]
-        if not resolved_keys and common_cols:
-            resolved_keys = [common_cols[0]]
 
+        fixed_dp = (
+            config.fixed_decimal_places
+            if config.fixed_decimal_places is not None
+            else (2 if config.comparison_mode == "fixed_decimals" else None)
+        )
+        key_precision = fixed_dp if fixed_dp is not None else 6
+        # When no key_columns are supplied, use ALL common columns for whole-row multiset matching (never col 0!)
+        partition_cols = resolved_keys if resolved_keys else list(common_cols)
+
+        col_mismatch_counts: dict[str, int] = {}
         if not common_cols:
             missing_in_target = leg_row_count
             extra_in_target = tgt_row_count
@@ -357,18 +366,19 @@ def compare_files_duckdb(
             diff_samples: list[RowDiffSample] = []
         else:
             key_exprs = [
-                _canonical_col_sql(k, leg_profiles[k]["dtype"]) for k in resolved_keys
+                _canonical_col_sql(k, leg_profiles[k]["dtype"], precision=key_precision)
+                for k in partition_cols
             ]
             part_by = ", ".join(key_exprs)
             order_by = ", ".join(_q(c) for c in sorted(common_cols))
 
             leg_key_aliases = ", ".join(
-                f"{_canonical_col_sql(k, leg_profiles[k]['dtype'])} AS {_q('__k_' + k)}"
-                for k in resolved_keys
+                f"{_canonical_col_sql(k, leg_profiles[k]['dtype'], precision=key_precision)} AS {_q('__k_' + k)}"
+                for k in partition_cols
             )
             tgt_key_aliases = ", ".join(
-                f"{_canonical_col_sql(k, tgt_profiles[k]['dtype'])} AS {_q('__k_' + k)}"
-                for k in resolved_keys
+                f"{_canonical_col_sql(k, tgt_profiles[k]['dtype'], precision=key_precision)} AS {_q('__k_' + k)}"
+                for k in partition_cols
             )
 
             con.execute(
@@ -385,7 +395,7 @@ def compare_files_duckdb(
             )
 
             join_cond = " AND ".join(
-                [f"l.{_q('__k_' + k)} = t.{_q('__k_' + k)}" for k in resolved_keys]
+                [f"l.{_q('__k_' + k)} = t.{_q('__k_' + k)}" for k in partition_cols]
                 + ["l.__dup_rn = t.__dup_rn"]
             )
 
@@ -394,7 +404,14 @@ def compare_files_duckdb(
             for col in common_cols:
                 qc = _q(col)
                 is_num = leg_profiles[col]["dtype"] == "numeric" and tgt_profiles[col]["dtype"] == "numeric"
-                if is_num:
+                if is_num and fixed_dp is not None:
+                    diff_pred = (
+                        f"((l.{qc} IS NULL) != (t.{qc} IS NULL) OR ("
+                        f"l.{qc} IS NOT NULL AND t.{qc} IS NOT NULL AND "
+                        f"ROUND(TRY_CAST(l.{qc} AS DOUBLE), {fixed_dp}) != ROUND(TRY_CAST(t.{qc} AS DOUBLE), {fixed_dp})"
+                        f"))"
+                    )
+                elif is_num:
                     diff_pred = (
                         f"((l.{qc} IS NULL) != (t.{qc} IS NULL) OR ("
                         f"l.{qc} IS NOT NULL AND t.{qc} IS NOT NULL AND "
@@ -426,7 +443,7 @@ def compare_files_duckdb(
             diff_samples = []
             # Collect missing_in_target samples
             if missing_in_target > 0:
-                key_select = ", ".join(f"l.{_q('__k_' + k)}" for k in resolved_keys)
+                key_select = ", ".join(f"l.{_q('__k_' + k)}" for k in partition_cols)
                 miss_rows = con.execute(
                     f"""
                     SELECT {key_select}
@@ -441,7 +458,7 @@ def compare_files_duckdb(
                         break
                     diff_samples.append(
                         RowDiffSample(
-                            key_values=dict(zip(resolved_keys, mr, strict=True)),
+                            key_values=dict(zip(partition_cols, mr, strict=True)),
                             diff_kind="missing_in_target",
                             legacy_value="(present)",
                             target_value=None,
@@ -450,7 +467,7 @@ def compare_files_duckdb(
 
             # Collect extra_in_target samples
             if extra_in_target > 0 and len(diff_samples) < config.max_diff_samples:
-                key_select = ", ".join(f"t.{_q('__k_' + k)}" for k in resolved_keys)
+                key_select = ", ".join(f"t.{_q('__k_' + k)}" for k in partition_cols)
                 ext_rows = con.execute(
                     f"""
                     SELECT {key_select}
@@ -465,7 +482,7 @@ def compare_files_duckdb(
                         break
                     diff_samples.append(
                         RowDiffSample(
-                            key_values=dict(zip(resolved_keys, er, strict=True)),
+                            key_values=dict(zip(partition_cols, er, strict=True)),
                             diff_kind="extra_in_target",
                             legacy_value=None,
                             target_value="(extra)",
@@ -491,8 +508,7 @@ def compare_files_duckdb(
                     continue
 
                 if row_waivers:
-                    # Inspect mismatched rows for this column to evaluate row-specific waivers
-                    key_select = ", ".join(f"l.{_q('__k_' + k)}" for k in resolved_keys)
+                    key_select = ", ".join(f"l.{_q('__k_' + k)}" for k in partition_cols)
                     qc = _q(col)
                     bad_rows = con.execute(
                         f"SELECT {key_select}, l.{qc}, t.{qc} "
@@ -500,7 +516,7 @@ def compare_files_duckdb(
                     ).fetchall()
                     unwaived_for_col = 0
                     for br in bad_rows:
-                        k_dict = dict(zip(resolved_keys, br[: len(resolved_keys)], strict=True))
+                        k_dict = dict(zip(partition_cols, br[: len(partition_cols)], strict=True))
                         lv, tv = br[-2], br[-1]
                         if _is_cell_waived(col, k_dict):
                             waived_cells += 1
@@ -518,12 +534,14 @@ def compare_files_duckdb(
                             )
                     mismatched_cells += unwaived_for_col
                     if unwaived_for_col > 0:
+                        col_mismatch_counts[col] = unwaived_for_col
                         any_unwaived_preds.append(pred)
                 else:
                     mismatched_cells += col_mismatch_cnt
+                    col_mismatch_counts[col] = col_mismatch_cnt
                     any_unwaived_preds.append(pred)
                     if len(diff_samples) < config.max_diff_samples:
-                        key_select = ", ".join(f"l.{_q('__k_' + k)}" for k in resolved_keys)
+                        key_select = ", ".join(f"l.{_q('__k_' + k)}" for k in partition_cols)
                         qc = _q(col)
                         sample_rows = con.execute(
                             f"SELECT {key_select}, l.{qc}, t.{qc} "
@@ -531,7 +549,7 @@ def compare_files_duckdb(
                             f"LIMIT {config.max_diff_samples - len(diff_samples)}"
                         ).fetchall()
                         for sr in sample_rows:
-                            k_dict = dict(zip(resolved_keys, sr[: len(resolved_keys)], strict=True))
+                            k_dict = dict(zip(partition_cols, sr[: len(partition_cols)], strict=True))
                             diff_samples.append(
                                 RowDiffSample(
                                     key_values=k_dict,
@@ -551,6 +569,15 @@ def compare_files_duckdb(
                 ).fetchone()
                 diff_row_cnt = int(diff_cnt_row[0]) if diff_cnt_row else 0
                 matched_rows = max(0, paired_rows - diff_row_cnt)
+
+        # Propagate Tier-3 per-column cell mismatches back onto ColumnProfileDiff
+        for cd in col_diffs:
+            mm_cnt = col_mismatch_counts.get(cd.column, 0)
+            if mm_cnt > 0:
+                cd.mismatched_cells = mm_cnt
+                cd.passed = False
+                cell_note = f"{mm_cnt} cell value mismatch(es)"
+                cd.note = f"{cd.note}; {cell_note}" if cd.note else cell_note
 
         max_rows = max(leg_row_count, tgt_row_count, 1)
         row_match_ratio = 1.0 if (leg_row_count == 0 and tgt_row_count == 0) else (matched_rows / max_rows)

@@ -287,6 +287,7 @@ class ColumnProfileDiff(BaseModel):
     target_min: str | None = None
     legacy_max: str | None = None
     target_max: str | None = None
+    mismatched_cells: int = 0
     passed: bool
     note: str = ""
 

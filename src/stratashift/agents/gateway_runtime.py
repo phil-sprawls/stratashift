@@ -101,11 +101,18 @@ def _parse_retry_after(header_value: str | None, default_delay: float) -> float:
         return default_delay
 
 
+class GatewayStreamError(RuntimeError):
+    """Raised when an SSE stream emits an explicit error event or terminates prematurely."""
+
+
 def _parse_anthropic_sse(resp: Any) -> dict[str, Any]:
     """Assemble a canonical Anthropic Messages dict from an SSE `stream=True` response."""
     msg_id = ""
     input_tokens = 0
     output_tokens = 0
+    stop_reason = ""
+    saw_message_stop = False
+    current_event = ""
     blocks: dict[int, dict[str, Any]] = {}
     tool_json_bufs: dict[int, list[str]] = {}
 
@@ -114,7 +121,13 @@ def _parse_anthropic_sse(resp: Any) -> dict[str, Any]:
             continue
         line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
         line = line.strip()
-        if not line or not line.startswith("data:"):
+        if not line:
+            current_event = ""
+            continue
+        if line.startswith("event:"):
+            current_event = line[6:].strip().lower()
+            continue
+        if not line.startswith("data:"):
             continue
         payload_str = line[5:].strip()
         if not payload_str or payload_str == "[DONE]":
@@ -122,9 +135,14 @@ def _parse_anthropic_sse(resp: Any) -> dict[str, Any]:
         try:
             evt = json.loads(payload_str)
         except json.JSONDecodeError:
+            if current_event == "error":
+                raise GatewayStreamError(f"Anthropic SSE stream error: {payload_str}") from None
             continue
 
-        evt_type = evt.get("type")
+        evt_type = str(evt.get("type") or current_event or "").lower()
+        if evt_type == "error" or current_event == "error" or "error" in evt:
+            err_detail = evt.get("error") or evt
+            raise GatewayStreamError(f"Anthropic SSE stream error: {err_detail}")
         if evt_type == "message_start":
             msg = evt.get("message") or {}
             msg_id = str(msg.get("id") or msg_id)
@@ -149,11 +167,21 @@ def _parse_anthropic_sse(resp: Any) -> dict[str, Any]:
             elif dtype == "input_json_delta":
                 tool_json_bufs.setdefault(idx, []).append(str(delta.get("partial_json", "")))
         elif evt_type == "message_delta":
+            delta = evt.get("delta") or {}
+            if delta.get("stop_reason"):
+                stop_reason = str(delta["stop_reason"])
             usage = evt.get("usage") or {}
             if "output_tokens" in usage:
                 output_tokens = int(usage["output_tokens"])
             if "input_tokens" in usage:
                 input_tokens = int(usage["input_tokens"])
+        elif evt_type == "message_stop":
+            saw_message_stop = True
+
+    if not saw_message_stop and not stop_reason:
+        raise GatewayStreamError(
+            "Anthropic SSE stream ended prematurely without message_stop or stop_reason (truncated response)."
+        )
 
     ordered_blocks: list[dict[str, Any]] = []
     for idx in sorted(blocks.keys()):
@@ -170,6 +198,7 @@ def _parse_anthropic_sse(resp: Any) -> dict[str, Any]:
     return {
         "id": msg_id,
         "content": ordered_blocks,
+        "stop_reason": stop_reason,
         "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
     }
 
@@ -180,6 +209,8 @@ def _parse_openai_sse(resp: Any) -> dict[str, Any]:
     text_parts: list[str] = []
     tool_calls_acc: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
+    finish_reason = ""
+    saw_done = False
 
     for raw_line in resp.iter_lines(decode_unicode=True):
         if raw_line is None:
@@ -189,17 +220,25 @@ def _parse_openai_sse(resp: Any) -> dict[str, Any]:
         if not line or not line.startswith("data:"):
             continue
         payload_str = line[5:].strip()
-        if not payload_str or payload_str == "[DONE]":
+        if not payload_str:
+            continue
+        if payload_str == "[DONE]":
+            saw_done = True
             continue
         try:
             chunk = json.loads(payload_str)
         except json.JSONDecodeError:
             continue
 
+        if "error" in chunk:
+            raise GatewayStreamError(f"OpenAI SSE stream error: {chunk['error']}")
+
         resp_id = str(chunk.get("id") or resp_id)
         if chunk.get("usage"):
             usage = dict(chunk["usage"])
         for ch in chunk.get("choices") or []:
+            if ch.get("finish_reason"):
+                finish_reason = str(ch["finish_reason"])
             delta = ch.get("delta") or {}
             if delta.get("content"):
                 text_parts.append(str(delta["content"]))
@@ -217,12 +256,17 @@ def _parse_openai_sse(resp: Any) -> dict[str, Any]:
                 if fn.get("arguments"):
                     slot["function"]["arguments"] += str(fn["arguments"])
 
+    if not saw_done and not finish_reason:
+        raise GatewayStreamError(
+            "OpenAI SSE stream ended prematurely without [DONE] or finish_reason (truncated response)."
+        )
+
     msg: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts)}
     if tool_calls_acc:
         msg["tool_calls"] = [tool_calls_acc[i] for i in sorted(tool_calls_acc.keys())]
     return {
         "id": resp_id,
-        "choices": [{"message": msg}],
+        "choices": [{"message": msg, "finish_reason": finish_reason}],
         "usage": usage,
     }
 
@@ -425,6 +469,8 @@ class EnterpriseGatewayBackend:
                         return _parse_anthropic_sse(resp)
                     return _parse_openai_sse(resp)
                 return dict(resp.json())
+            except GatewayStreamError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
                 if attempt < self.gw.max_retries:
@@ -454,6 +500,16 @@ class EnterpriseGatewayBackend:
             deployment=deployment,
             stream_format=stream_format,
         )
+
+    def _scrub_tool_json(self, result_obj: Any) -> str:
+        raw_text = json.dumps(result_obj, default=str)
+        if self.config.dlp_scrub_prompts:
+            from stratashift.security import scrub_outbound_text
+
+            raw_text = scrub_outbound_text(
+                raw_text, redact_pii=self.config.dlp_redact_pii
+            ).scrubbed_text
+        return raw_text
 
     async def _execute_tool(
         self,
@@ -521,9 +577,16 @@ class EnterpriseGatewayBackend:
                 stream_format="anthropic",
             )
             last_id = str(data.get("id", ""))
+            stop_reason = str(data.get("stop_reason") or "")
             usage = data.get("usage") or {}
             total_in += int(usage.get("input_tokens", 0))
             total_out += int(usage.get("output_tokens", 0))
+
+            if stop_reason in ("max_tokens", "model_context_window_exceeded", "refusal"):
+                raise RuntimeError(
+                    f"Anthropic gateway response truncated/halted (stop_reason={stop_reason!r}); "
+                    "refusing to treat incomplete output as a valid module."
+                )
 
             content_blocks = data.get("content") or []
             text_parts = [
@@ -552,7 +615,7 @@ class EnterpriseGatewayBackend:
                     {
                         "type": "tool_result",
                         "tool_use_id": str(tu.get("id", "")),
-                        "content": json.dumps(result_obj, default=str),
+                        "content": self._scrub_tool_json(result_obj),
                     }
                 )
             messages.append({"role": "user", "content": tool_results})
@@ -566,6 +629,7 @@ class EnterpriseGatewayBackend:
             output_tokens=total_out,
             duration_ms=(time.perf_counter() - started) * 1000.0,
             tool_trace=tool_trace,
+            stop_reason=stop_reason if "stop_reason" in locals() else "",
         )
 
     async def _run_openai_gateway(
@@ -639,6 +703,12 @@ class EnterpriseGatewayBackend:
             choices = data.get("choices") or []
             if not choices:
                 break
+            finish_reason = str(choices[0].get("finish_reason") or "")
+            if finish_reason in ("length", "content_filter"):
+                raise RuntimeError(
+                    f"OpenAI gateway response truncated/filtered (finish_reason={finish_reason!r}); "
+                    "refusing to treat incomplete output as a valid module."
+                )
             msg = choices[0].get("message") or {}
             if msg.get("content"):
                 final_text = str(msg["content"])
@@ -661,7 +731,7 @@ class EnterpriseGatewayBackend:
                         "role": "tool",
                         "tool_call_id": str(tc.get("id", "")),
                         "name": fn_name,
-                        "content": json.dumps(result_obj, default=str),
+                        "content": self._scrub_tool_json(result_obj),
                     }
                 )
 
@@ -674,6 +744,7 @@ class EnterpriseGatewayBackend:
             output_tokens=total_out,
             duration_ms=(time.perf_counter() - started) * 1000.0,
             tool_trace=tool_trace,
+            stop_reason=finish_reason if "finish_reason" in locals() else "",
         )
 
     async def _run_aws_bedrock(
@@ -749,6 +820,12 @@ class EnterpriseGatewayBackend:
                 req["toolConfig"] = tool_config
 
             data = await asyncio.to_thread(self._bedrock_client.converse, **req)
+            br_stop = str(data.get("stopReason") or "")
+            if br_stop in ("max_tokens", "guardrail_intervened", "content_filtered"):
+                raise RuntimeError(
+                    f"AWS Bedrock response truncated/halted (stopReason={br_stop!r}); "
+                    "refusing to treat incomplete output as a valid module."
+                )
             usage = data.get("usage") or {}
             total_in += int(usage.get("inputTokens", 0))
             total_out += int(usage.get("outputTokens", 0))
@@ -771,11 +848,12 @@ class EnterpriseGatewayBackend:
                 result_obj = await self._execute_tool(tool_map, fn_name, fn_args)
                 tool_calls_executed += 1
                 tool_trace.append({"tool": fn_name, "arguments": fn_args})
+                scrubbed_obj = json.loads(self._scrub_tool_json(result_obj))
                 result_blocks.append(
                     {
                         "toolResult": {
                             "toolUseId": str(tu.get("toolUseId", "")),
-                            "content": [{"json": result_obj if isinstance(result_obj, dict) else {"result": result_obj}}],
+                            "content": [{"json": scrubbed_obj if isinstance(scrubbed_obj, dict) else {"result": scrubbed_obj}}],
                         }
                     }
                 )

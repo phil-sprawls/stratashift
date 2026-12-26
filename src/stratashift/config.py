@@ -329,6 +329,34 @@ class ParityConfig(BaseModel):
         default="auto",
         description="Local parity execution engine: 'auto' (DuckDB when available, else Python), 'duckdb', or 'python'.",
     )
+    comparison_mode: Literal["tolerance", "fixed_decimals"] = Field(
+        default="tolerance",
+        description=(
+            "Numeric comparison mode: 'tolerance' (float_abs_tol / float_rel_tol) or 'fixed_decimals' "
+            "(round numerics to `fixed_decimal_places` decimal places via Decimal HALF_UP before exact comparison)."
+        ),
+    )
+    fixed_decimal_places: int | None = Field(
+        default=None,
+        ge=0,
+        le=12,
+        description=(
+            "Optional fixed decimal places for numeric comparison (e.g. 2 for currency, 6 for rates/ratios). "
+            "When set (or when comparison_mode='fixed_decimals', defaulting to 2), prevents large-number relative-tolerance drift."
+        ),
+    )
+    sas_date_columns: list[str] = Field(
+        default_factory=list,
+        description="Optional column names to normalize as SAS date day numbers (days since 1960-01-01) in addition to auto-detected SAS metadata.",
+    )
+    sas_datetime_columns: list[str] = Field(
+        default_factory=list,
+        description="Optional column names to normalize as SAS datetime seconds (since 1960-01-01T00:00:00) in addition to auto-detected SAS metadata.",
+    )
+    allow_missing_baseline: bool = Field(
+        default=False,
+        description="Fail-closed default False: outputs without a golden baseline fail verification unless explicitly opted in.",
+    )
     verifier: str = Field(
         default="local",
         description=(

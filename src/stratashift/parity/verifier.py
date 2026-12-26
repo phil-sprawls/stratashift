@@ -39,6 +39,18 @@ class Verifier(Protocol):
         ...
 
 
+def _redact_execution_error(diagnostic_summary: str) -> str:
+    """Return a privacy-safe execution error summary with zero raw data/row/cell text."""
+    import re as _re
+
+    m = _re.search(r":\s*([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))\b", diagnostic_summary)
+    exc_name = m.group(1) if m else "ExecutionError"
+    return (
+        f"Execution error ({exc_name}): raw exception details redacted in privacy mode "
+        "(inspect local execution logs for full traceback)."
+    )
+
+
 def sanitize_certificate_for_prompt(
     cert: ParityCertificate,
     *,
@@ -47,61 +59,95 @@ def sanitize_certificate_for_prompt(
 ) -> dict[str, Any]:
     """Serialize a ParityCertificate for LLM repair prompts with strict privacy controls.
 
-    When `share_data_samples` is False (default), ZERO row/cell/key/min/max data values
-    are emitted — only counts, key column names, schema/type mismatches, and failing column names.
+    When `share_data_samples` is False (default), ZERO row/cell/key/min/max/raw-exception
+    data values are emitted — only counts, key column names, schema/type mismatches, and
+    the exact names of ALL failing columns (both aggregate and cell-level diffs).
     """
+    sample_diff_cols = sorted(
+        {s.column for s in cert.diff_samples if s.column}
+    )
+    diff_by_col: dict[str, int] = {}
+    for s in cert.diff_samples:
+        if s.column:
+            diff_by_col[s.column] = diff_by_col.get(s.column, 0) + 1
+
     if not share_data_samples:
-        failing_cols = [
-            {
-                "column": c.column,
-                "legacy_dtype": c.legacy_dtype,
-                "target_dtype": c.target_dtype,
-                "dtype_compatible": c.dtype_compatible,
-                "legacy_nulls": c.legacy_nulls,
-                "target_nulls": c.target_nulls,
-                "null_count_delta": c.target_nulls - c.legacy_nulls,
-            }
-            for c in cert.column_diffs
-            if not c.passed
-        ]
-        # Never forward arbitrary raw diagnostic strings that might embed cell values unless it's an exec error
-        safe_summary = (
-            cert.diagnostic_summary
-            if cert.diagnostic_summary.startswith("Execution error")
-            else (
+        failing_cols: list[dict[str, Any]] = []
+        seen_cols: set[str] = set()
+        for c in cert.column_diffs:
+            cell_mm = c.mismatched_cells or diff_by_col.get(c.column, 0)
+            if (not c.passed) or (cell_mm > 0):
+                seen_cols.add(c.column)
+                failing_cols.append(
+                    {
+                        "column": c.column,
+                        "legacy_dtype": c.legacy_dtype,
+                        "target_dtype": c.target_dtype,
+                        "dtype_compatible": c.dtype_compatible,
+                        "legacy_nulls": c.legacy_nulls,
+                        "target_nulls": c.target_nulls,
+                        "null_count_delta": c.target_nulls - c.legacy_nulls,
+                        "mismatched_cells": cell_mm,
+                    }
+                )
+        for col_name in sample_diff_cols:
+            if col_name not in seen_cols:
+                seen_cols.add(col_name)
+                failing_cols.append(
+                    {
+                        "column": col_name,
+                        "mismatched_cells": diff_by_col.get(col_name, 0),
+                    }
+                )
+        failing_col_names = [fc["column"] for fc in failing_cols]
+
+        if cert.diagnostic_summary.startswith("Execution error"):
+            safe_summary = _redact_execution_error(cert.diagnostic_summary)
+        else:
+            safe_summary = (
                 f"rows legacy={cert.legacy_row_count} target={cert.target_row_count}; "
                 f"missing_in_target={cert.missing_in_target_count}; "
                 f"extra_in_target={cert.extra_in_target_count}; "
                 f"mismatched_cells={cert.mismatched_cell_count}; "
-                f"failing_columns={[c['column'] for c in failing_cols]}"
+                f"failing_columns={failing_col_names}"
             )
-        )
         return {
             "dataset": cert.dataset_name,
             "privacy_mode": True,
             "overall_score": cert.overall_score,
-            "key_columns": list(key_columns or []),
+            "key_columns": list(key_columns or cert.key_columns or []),
             "legacy_rows": cert.legacy_row_count,
             "target_rows": cert.target_row_count,
             "missing_in_target": cert.missing_in_target_count,
             "extra_in_target": cert.extra_in_target_count,
             "mismatched_cells": cert.mismatched_cell_count,
+            "failing_column_names": failing_col_names,
             "failing_columns": failing_cols,
             "summary": safe_summary,
         }
 
+    failing_col_objs = [
+        c.model_dump(mode="json")
+        for c in cert.column_diffs
+        if (not c.passed) or (c.mismatched_cells > 0) or (c.column in diff_by_col)
+    ]
+    seen_full = {c["column"] for c in failing_col_objs}
+    for col_name in sample_diff_cols:
+        if col_name not in seen_full:
+            failing_col_objs.append({"column": col_name, "mismatched_cells": diff_by_col.get(col_name, 0)})
     return {
         "dataset": cert.dataset_name,
         "privacy_mode": False,
         "overall_score": cert.overall_score,
-        "key_columns": list(key_columns or []),
+        "key_columns": list(key_columns or cert.key_columns or []),
         "legacy_rows": cert.legacy_row_count,
         "target_rows": cert.target_row_count,
         "missing_in_target": cert.missing_in_target_count,
         "extra_in_target": cert.extra_in_target_count,
         "mismatched_cells": cert.mismatched_cell_count,
         "summary": cert.diagnostic_summary,
-        "failing_columns": [c.model_dump(mode="json") for c in cert.column_diffs if not c.passed],
+        "failing_column_names": [c["column"] for c in failing_col_objs],
+        "failing_columns": failing_col_objs,
         "sample_diffs": [s.model_dump(mode="json") for s in cert.diff_samples[:10]],
     }
 
@@ -447,32 +493,51 @@ class ParityVerifier:
         else:
             produced = self._execute_local_module(artifact)
 
-        # Macro/utility libraries produce no tables — verify successful import/execution
+        # Fail closed when nothing was produced unless this is explicitly a macro/utility library with no outputs.
         if not produced:
-            cert = ParityCertificate(
-                certificate_id=f"cert_{unit.unit_id}_module_ok_{uuid.uuid4().hex[:6]}",
-                unit_id=unit.unit_id,
-                dataset_name="(library_module)",
-                passed=True,
-                overall_score=1.0,
-                diagnostic_summary="Utility/macro library compiled and executed cleanly.",
-            )
+            is_library = unit.unit_type == "macro_library" and not unit.outputs_written
+            if is_library:
+                cert = ParityCertificate(
+                    certificate_id=f"cert_{unit.unit_id}_module_ok_{uuid.uuid4().hex[:6]}",
+                    unit_id=unit.unit_id,
+                    dataset_name="(library_module)",
+                    passed=True,
+                    overall_score=1.0,
+                    diagnostic_summary="Utility/macro library compiled and executed cleanly.",
+                )
+            else:
+                expected_label = ", ".join(unit.outputs_written) if unit.outputs_written else unit.unit_id
+                cert = ParityCertificate(
+                    certificate_id=f"cert_{unit.unit_id}_no_output_{uuid.uuid4().hex[:6]}",
+                    unit_id=unit.unit_id,
+                    dataset_name=unit.outputs_written[0].split(".")[-1] if unit.outputs_written else unit.unit_id,
+                    passed=False,
+                    overall_score=0.0,
+                    diagnostic_summary=(
+                        f"Module produced 0 output datasets (false pass blocked); expected: {expected_label}."
+                    ),
+                )
             self._persist_certificate(cert)
             return [cert]
 
         certificates: list[ParityCertificate] = []
+        produced_shorts: set[str] = set()
         for ds_name, target_path in produced.items():
             short_name = ds_name.split(".")[-1]
+            produced_shorts.add(short_name.lower())
             baseline_path = self._find_baseline_file(short_name)
             if baseline_path is None:
+                allow_missing = self.config.parity.allow_missing_baseline
                 cert = ParityCertificate(
                     certificate_id=f"cert_{unit.unit_id}_{short_name}_nobase_{uuid.uuid4().hex[:6]}",
                     unit_id=unit.unit_id,
                     dataset_name=short_name,
-                    passed=True,
-                    overall_score=1.0,
+                    passed=allow_missing,
+                    overall_score=1.0 if allow_missing else 0.0,
                     diagnostic_summary=(
-                        f"Executed cleanly -> {target_path.name} (no golden baseline file provided)."
+                        f"Executed cleanly -> {target_path.name} (baseline check bypassed via allow_missing_baseline=True)."
+                        if allow_missing
+                        else f"No golden baseline file found for output '{short_name}' (false pass blocked)."
                     ),
                 )
                 self._persist_certificate(cert)
@@ -494,5 +559,22 @@ class ParityVerifier:
             )
             self._persist_certificate(cert)
             certificates.append(cert)
+
+        # Also fail if an expected persistent output from the unit was silently omitted
+        for expected_out in unit.outputs_written:
+            exp_short = expected_out.split(".")[-1]
+            if exp_short.lower() not in produced_shorts and self._find_baseline_file(exp_short) is not None:
+                missing_cert = ParityCertificate(
+                    certificate_id=f"cert_{unit.unit_id}_{exp_short}_missing_{uuid.uuid4().hex[:6]}",
+                    unit_id=unit.unit_id,
+                    dataset_name=exp_short,
+                    passed=False,
+                    overall_score=0.0,
+                    diagnostic_summary=(
+                        f"Expected output '{exp_short}' has a golden baseline but was not produced by the module."
+                    ),
+                )
+                self._persist_certificate(missing_cert)
+                certificates.append(missing_cert)
 
         return certificates

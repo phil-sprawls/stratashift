@@ -67,6 +67,8 @@ class AgentResponse:
     output_tokens: int = 0
     duration_ms: float = 0.0
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
+    stop_reason: str = ""
+    truncated: bool = False
 
 
 class AgentBackend(Protocol):
@@ -379,6 +381,11 @@ class GeminiInteractionsBackend:
 
                 tool_calls_executed += 1
                 tool_trace.append({"tool": fn_name, "arguments": fn_args})
+                raw_tool_text = json.dumps(result_obj, default=str)
+                if self.config.dlp_scrub_prompts:
+                    raw_tool_text = scrub_outbound_text(
+                        raw_tool_text, redact_pii=self.config.dlp_redact_pii
+                    ).scrubbed_text
                 function_results.append(
                     {
                         "type": "function_result",
@@ -387,7 +394,7 @@ class GeminiInteractionsBackend:
                         "result": [
                             {
                                 "type": "text",
-                                "text": json.dumps(result_obj, default=str),
+                                "text": raw_tool_text,
                             }
                         ],
                     }

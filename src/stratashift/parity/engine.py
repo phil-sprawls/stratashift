@@ -13,6 +13,7 @@ import json
 import math
 import re
 import uuid
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,15 @@ from stratashift.models import (
     ParityWaiver,
     RowDiffSample,
 )
-from stratashift.parity.loaders import TabularDataset, normalize_cell, try_parse_float
+from stratashift.parity.loaders import (
+    TabularDataset,
+    is_sas_date_format,
+    is_sas_datetime_format,
+    normalize_cell,
+    normalize_sas_date_to_days,
+    normalize_sas_datetime_to_seconds,
+    try_parse_float,
+)
 
 
 def load_parity_waivers(path: Path | None) -> list[ParityWaiver]:
@@ -55,15 +64,39 @@ def _floats_close(a: float, b: float, *, abs_tol: float, rel_tol: float) -> bool
     return math.isclose(a, b, rel_tol=rel_tol, abs_tol=abs_tol)
 
 
+def _quantize_fixed_decimal(val: float, decimals: int) -> str:
+    """Round `val` to fixed decimal places via Decimal ROUND_HALF_UP (normalizing -0 to 0)."""
+    quant = Decimal(1) if decimals <= 0 else Decimal(f"1e-{decimals}")
+    try:
+        dec = Decimal(str(val)).quantize(quant, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return f"{round(val, decimals):.{decimals}f}"
+    if dec == 0:
+        dec = Decimal(0).quantize(quant)
+    return format(dec, f".{decimals}f")
+
+
+def _effective_fixed_decimals(cfg: ParityConfig) -> int | None:
+    if cfg.fixed_decimal_places is not None:
+        return cfg.fixed_decimal_places
+    if cfg.comparison_mode == "fixed_decimals":
+        return 2
+    return None
+
+
+def _numbers_match(a: float, b: float, cfg: ParityConfig) -> bool:
+    fixed_dp = _effective_fixed_decimals(cfg)
+    if fixed_dp is not None:
+        return _quantize_fixed_decimal(a, fixed_dp) == _quantize_fixed_decimal(b, fixed_dp)
+    return _floats_close(a, b, abs_tol=cfg.float_abs_tol, rel_tol=cfg.float_rel_tol)
+
+
 def _canonical_cell_str(value: Any, *, numeric_precision: int = 6) -> str:
     if value is None:
         return "<NULL>"
     num = try_parse_float(value)
     if num is not None:
-        rounded = round(num, numeric_precision)
-        if rounded == 0.0:
-            rounded = 0.0
-        return f"{rounded:.{numeric_precision}f}"
+        return _quantize_fixed_decimal(num, numeric_precision)
     return str(value)
 
 
@@ -106,11 +139,18 @@ class ParityEngine:
         )
         from stratashift.parity.loaders import load_dataset
 
+        needs_python_features = bool(
+            self.config.sas_date_columns
+            or self.config.sas_datetime_columns
+            or _effective_fixed_decimals(self.config) is not None
+            or not key_columns
+        )
         use_duckdb = (
             self.config.engine in ("auto", "duckdb")
             and duckdb_available()
             and legacy_path.suffix.lower() in _DUCKDB_NATIVE_EXTS
             and target_path.suffix.lower() in _DUCKDB_NATIVE_EXTS
+            and (self.config.engine == "duckdb" or not needs_python_features)
         )
         if self.config.engine == "duckdb" and not use_duckdb:
             raise RuntimeError(
@@ -138,23 +178,42 @@ class ParityEngine:
             waivers=waivers,
         )
 
-    def _normalize_dataset(self, ds: TabularDataset) -> tuple[list[str], list[dict[str, Any]]]:
+    def _normalize_dataset(
+        self,
+        ds: TabularDataset,
+        *,
+        sas_date_cols: set[str] | None = None,
+        sas_datetime_cols: set[str] | None = None,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
         cfg = self.config
         if cfg.case_insensitive_columns:
             col_map = {c: c.strip().lower() for c in ds.columns}
         else:
             col_map = {c: c.strip() for c in ds.columns}
 
+        date_set = sas_date_cols or set()
+        dt_set = sas_datetime_cols or set()
+
         norm_cols = [col_map[c] for c in ds.columns]
         norm_rows: list[dict[str, Any]] = []
         for row in ds.rows:
             norm_row: dict[str, Any] = {}
             for orig_col, norm_col in col_map.items():
-                norm_row[norm_col] = normalize_cell(
+                val = normalize_cell(
                     row.get(orig_col),
                     trim_trailing_whitespace=cfg.trim_trailing_whitespace,
                     treat_sas_missing_as_null=cfg.treat_sas_missing_as_null,
                 )
+                if val is not None:
+                    if norm_col in date_set:
+                        days = normalize_sas_date_to_days(val)
+                        if days is not None:
+                            val = days
+                    elif norm_col in dt_set:
+                        secs = normalize_sas_datetime_to_seconds(val)
+                        if secs is not None:
+                            val = secs
+                norm_row[norm_col] = val
             norm_rows.append(norm_row)
         return norm_cols, norm_rows
 
@@ -195,8 +254,26 @@ class ParityEngine:
                     return True
             return False
 
-        leg_cols, leg_rows = self._normalize_dataset(legacy)
-        tgt_cols, tgt_rows = self._normalize_dataset(target)
+        # Collect SAS date/datetime columns from SAS file metadata + explicit ParityConfig lists
+        def _norm_key(c: str) -> str:
+            return c.strip().lower() if cfg.case_insensitive_columns else c.strip()
+
+        sas_date_cols: set[str] = {_norm_key(c) for c in cfg.sas_date_columns}
+        sas_datetime_cols: set[str] = {_norm_key(c) for c in cfg.sas_datetime_columns}
+        for ds_obj in (legacy, target):
+            for col_name, fmt in (ds_obj.column_formats or {}).items():
+                nk = _norm_key(col_name)
+                if is_sas_datetime_format(fmt):
+                    sas_datetime_cols.add(nk)
+                elif is_sas_date_format(fmt):
+                    sas_date_cols.add(nk)
+
+        leg_cols, leg_rows = self._normalize_dataset(
+            legacy, sas_date_cols=sas_date_cols, sas_datetime_cols=sas_datetime_cols
+        )
+        tgt_cols, tgt_rows = self._normalize_dataset(
+            target, sas_date_cols=sas_date_cols, sas_datetime_cols=sas_datetime_cols
+        )
 
         leg_col_set = set(leg_cols)
         tgt_col_set = set(tgt_cols)
@@ -241,7 +318,17 @@ class ParityEngine:
                     t_min = str(min(t_nums))
                     t_max = str(max(t_nums))
                 if l_sum is not None and t_sum is not None:
-                    if not _floats_close(
+                    fixed_dp = _effective_fixed_decimals(cfg)
+                    if fixed_dp is not None:
+                        l_qsum = sum(
+                            Decimal(_quantize_fixed_decimal(x, fixed_dp)) for x in l_nums
+                        )
+                        t_qsum = sum(
+                            Decimal(_quantize_fixed_decimal(x, fixed_dp)) for x in t_nums
+                        )
+                        if l_qsum != t_qsum:
+                            notes.append(f"Sum drift (fixed {fixed_dp}dp): legacy={l_qsum}, target={t_qsum}")
+                    elif not _floats_close(
                         l_sum, t_sum, abs_tol=cfg.float_abs_tol * max(1, len(l_nums)), rel_tol=cfg.float_rel_tol
                     ):
                         notes.append(f"Sum drift: legacy={l_sum}, target={t_sum}")
@@ -307,7 +394,7 @@ class ParityEngine:
             details={"legacy_rows": len(leg_rows), "target_rows": len(tgt_rows)},
         )
 
-        # ---------------- Tier 3: Key-Aligned Row & Cell Reconciliation ----------------
+        # ---------------- Tier 3: Key-Aligned OR Whole-Row Multiset Reconciliation ----------------
         resolved_keys: list[str] = []
         if key_columns:
             resolved_keys = [
@@ -315,23 +402,10 @@ class ParityEngine:
                 for k in key_columns
                 if (k.strip().lower() if cfg.case_insensitive_columns else k.strip()) in common_cols
             ]
-        if not resolved_keys and common_cols:
-            resolved_keys = [common_cols[0]]
 
-        def _row_key(row: dict[str, Any], idx: int) -> tuple[Any, ...]:
-            if not resolved_keys:
-                return (idx,)
-            return tuple(_canonical_cell_str(row.get(k)) for k in resolved_keys)
+        fixed_dp = _effective_fixed_decimals(cfg)
+        canon_precision = fixed_dp if fixed_dp is not None else 6
 
-        leg_index: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-        for i, row in enumerate(leg_rows):
-            leg_index.setdefault(_row_key(row, i), []).append(row)
-
-        tgt_index: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-        for i, row in enumerate(tgt_rows):
-            tgt_index.setdefault(_row_key(row, i), []).append(row)
-
-        all_keys = sorted(set(leg_index.keys()) | set(tgt_index.keys()))
         missing_in_target = 0
         extra_in_target = 0
         matched_rows = 0
@@ -339,111 +413,206 @@ class ParityEngine:
         waived_cells = 0
         total_cells_compared = 0
         diff_samples: list[RowDiffSample] = []
+        col_mismatch_counts: dict[str, int] = {}
 
-        for key_tuple in all_keys:
-            l_bucket = leg_index.get(key_tuple, [])
-            t_bucket = tgt_index.get(key_tuple, [])
-            key_dict = (
-                {k: v for k, v in zip(resolved_keys, key_tuple, strict=False)}
-                if resolved_keys
-                else {"row_index": key_tuple[0]}
-            )
+        def _compare_row_pair(
+            l_row: dict[str, Any],
+            t_row: dict[str, Any],
+            key_dict: dict[str, Any],
+        ) -> bool:
+            nonlocal mismatched_cells, waived_cells, total_cells_compared
+            row_has_diff = False
+            for col in common_cols:
+                total_cells_compared += 1
+                lv = l_row.get(col)
+                tv = t_row.get(col)
 
-            paired = min(len(l_bucket), len(t_bucket))
-            if len(l_bucket) > len(t_bucket):
-                missing_in_target += len(l_bucket) - len(t_bucket)
-                if len(diff_samples) < cfg.max_diff_samples:
+                if lv is None and tv is None:
+                    continue
+                if (lv is None) != (tv is None):
+                    if _is_cell_waived(col, key_dict):
+                        waived_cells += 1
+                        continue
+                    mismatched_cells += 1
+                    col_mismatch_counts[col] = col_mismatch_counts.get(col, 0) + 1
+                    row_has_diff = True
+                    if len(diff_samples) < cfg.max_diff_samples:
+                        diff_samples.append(
+                            RowDiffSample(
+                                key_values=key_dict,
+                                diff_kind="value_mismatch",
+                                column=col,
+                                legacy_value=lv,
+                                target_value=tv,
+                            )
+                        )
+                    continue
+
+                l_num = try_parse_float(lv)
+                t_num = try_parse_float(tv)
+                if l_num is not None and t_num is not None:
+                    if not _numbers_match(l_num, t_num, cfg):
+                        if _is_cell_waived(col, key_dict):
+                            waived_cells += 1
+                            continue
+                        mismatched_cells += 1
+                        col_mismatch_counts[col] = col_mismatch_counts.get(col, 0) + 1
+                        row_has_diff = True
+                        if len(diff_samples) < cfg.max_diff_samples:
+                            diff_samples.append(
+                                RowDiffSample(
+                                    key_values=key_dict,
+                                    diff_kind="value_mismatch",
+                                    column=col,
+                                    legacy_value=l_num,
+                                    target_value=t_num,
+                                    delta=round(t_num - l_num, 6),
+                                )
+                            )
+                elif str(lv) != str(tv):
+                    if _is_cell_waived(col, key_dict):
+                        waived_cells += 1
+                        continue
+                    mismatched_cells += 1
+                    col_mismatch_counts[col] = col_mismatch_counts.get(col, 0) + 1
+                    row_has_diff = True
+                    if len(diff_samples) < cfg.max_diff_samples:
+                        diff_samples.append(
+                            RowDiffSample(
+                                key_values=key_dict,
+                                diff_kind="value_mismatch",
+                                column=col,
+                                legacy_value=lv,
+                                target_value=tv,
+                            )
+                        )
+            return row_has_diff
+
+        if not resolved_keys:
+            # Keyless whole-row multiset comparison (never arbitrarily key on column 0!)
+            def _whole_row_sig(row: dict[str, Any]) -> tuple[str, ...]:
+                return tuple(
+                    _canonical_cell_str(row.get(c), numeric_precision=canon_precision)
+                    for c in common_cols
+                )
+
+            leg_buckets: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+            for r in leg_rows:
+                leg_buckets.setdefault(_whole_row_sig(r), []).append(r)
+
+            tgt_buckets: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+            for r in tgt_rows:
+                tgt_buckets.setdefault(_whole_row_sig(r), []).append(r)
+
+            rem_leg: list[dict[str, Any]] = []
+            rem_tgt: list[dict[str, Any]] = []
+
+            for sig in sorted(set(leg_buckets.keys()) | set(tgt_buckets.keys())):
+                lb = leg_buckets.get(sig, [])
+                tb = tgt_buckets.get(sig, [])
+                exact_pairs = min(len(lb), len(tb))
+                for p_idx in range(exact_pairs):
+                    # Verify exact numeric match (e.g. tolerance mode when sig precision differs)
+                    if not _compare_row_pair(lb[p_idx], tb[p_idx], {"row_match": "whole_row"}):
+                        matched_rows += 1
+                if len(lb) > exact_pairs:
+                    rem_leg.extend(lb[exact_pairs:])
+                if len(tb) > exact_pairs:
+                    rem_tgt.extend(tb[exact_pairs:])
+
+            # Pair remaining unmatched rows deterministically so differing column names are surfaced cleanly
+            rem_leg.sort(key=_whole_row_sig)
+            rem_tgt.sort(key=_whole_row_sig)
+            rem_paired = min(len(rem_leg), len(rem_tgt))
+            for idx in range(rem_paired):
+                row_diff = _compare_row_pair(rem_leg[idx], rem_tgt[idx], {"row_index": idx})
+                if not row_diff:
+                    matched_rows += 1
+            if len(rem_leg) > rem_paired:
+                missing_in_target += len(rem_leg) - rem_paired
+                for r in rem_leg[rem_paired:]:
+                    if len(diff_samples) >= cfg.max_diff_samples:
+                        break
                     diff_samples.append(
                         RowDiffSample(
-                            key_values=key_dict,
+                            key_values={"row_match": "whole_row"},
                             diff_kind="missing_in_target",
-                            legacy_value=l_bucket[paired],
+                            legacy_value=r,
                             target_value=None,
                         )
                     )
-            elif len(t_bucket) > len(l_bucket):
-                extra_in_target += len(t_bucket) - len(l_bucket)
-                if len(diff_samples) < cfg.max_diff_samples:
+            if len(rem_tgt) > rem_paired:
+                extra_in_target += len(rem_tgt) - rem_paired
+                for r in rem_tgt[rem_paired:]:
+                    if len(diff_samples) >= cfg.max_diff_samples:
+                        break
                     diff_samples.append(
                         RowDiffSample(
-                            key_values=key_dict,
+                            key_values={"row_match": "whole_row"},
                             diff_kind="extra_in_target",
                             legacy_value=None,
-                            target_value=t_bucket[paired],
+                            target_value=r,
                         )
                     )
+        else:
+            def _row_key(row: dict[str, Any]) -> tuple[Any, ...]:
+                return tuple(
+                    _canonical_cell_str(row.get(k), numeric_precision=canon_precision)
+                    for k in resolved_keys
+                )
 
-            for pair_idx in range(paired):
-                l_row = l_bucket[pair_idx]
-                t_row = t_bucket[pair_idx]
-                row_has_diff = False
+            leg_index: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for row in leg_rows:
+                leg_index.setdefault(_row_key(row), []).append(row)
 
-                for col in common_cols:
-                    total_cells_compared += 1
-                    lv = l_row.get(col)
-                    tv = t_row.get(col)
+            tgt_index: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for row in tgt_rows:
+                tgt_index.setdefault(_row_key(row), []).append(row)
 
-                    if lv is None and tv is None:
-                        continue
-                    if (lv is None) != (tv is None):
-                        if _is_cell_waived(col, key_dict):
-                            waived_cells += 1
-                            continue
-                        mismatched_cells += 1
-                        row_has_diff = True
-                        if len(diff_samples) < cfg.max_diff_samples:
-                            diff_samples.append(
-                                RowDiffSample(
-                                    key_values=key_dict,
-                                    diff_kind="value_mismatch",
-                                    column=col,
-                                    legacy_value=lv,
-                                    target_value=tv,
-                                )
+            all_keys = sorted(set(leg_index.keys()) | set(tgt_index.keys()))
+            for key_tuple in all_keys:
+                l_bucket = leg_index.get(key_tuple, [])
+                t_bucket = tgt_index.get(key_tuple, [])
+                key_dict = {k: v for k, v in zip(resolved_keys, key_tuple, strict=False)}
+
+                paired = min(len(l_bucket), len(t_bucket))
+                if len(l_bucket) > len(t_bucket):
+                    missing_in_target += len(l_bucket) - len(t_bucket)
+                    if len(diff_samples) < cfg.max_diff_samples:
+                        diff_samples.append(
+                            RowDiffSample(
+                                key_values=key_dict,
+                                diff_kind="missing_in_target",
+                                legacy_value=l_bucket[paired],
+                                target_value=None,
                             )
-                        continue
-
-                    l_num = try_parse_float(lv)
-                    t_num = try_parse_float(tv)
-                    if l_num is not None and t_num is not None:
-                        if not _floats_close(
-                            l_num, t_num, abs_tol=cfg.float_abs_tol, rel_tol=cfg.float_rel_tol
-                        ):
-                            if _is_cell_waived(col, key_dict):
-                                waived_cells += 1
-                                continue
-                            mismatched_cells += 1
-                            row_has_diff = True
-                            if len(diff_samples) < cfg.max_diff_samples:
-                                diff_samples.append(
-                                    RowDiffSample(
-                                        key_values=key_dict,
-                                        diff_kind="value_mismatch",
-                                        column=col,
-                                        legacy_value=l_num,
-                                        target_value=t_num,
-                                        delta=round(t_num - l_num, 6),
-                                    )
-                                )
-                    elif str(lv) != str(tv):
-                        if _is_cell_waived(col, key_dict):
-                            waived_cells += 1
-                            continue
-                        mismatched_cells += 1
-                        row_has_diff = True
-                        if len(diff_samples) < cfg.max_diff_samples:
-                            diff_samples.append(
-                                RowDiffSample(
-                                    key_values=key_dict,
-                                    diff_kind="value_mismatch",
-                                    column=col,
-                                    legacy_value=lv,
-                                    target_value=tv,
-                                )
+                        )
+                elif len(t_bucket) > len(l_bucket):
+                    extra_in_target += len(t_bucket) - len(l_bucket)
+                    if len(diff_samples) < cfg.max_diff_samples:
+                        diff_samples.append(
+                            RowDiffSample(
+                                key_values=key_dict,
+                                diff_kind="extra_in_target",
+                                legacy_value=None,
+                                target_value=t_bucket[paired],
                             )
+                        )
 
-                if not row_has_diff:
-                    matched_rows += 1
+                for pair_idx in range(paired):
+                    row_has_diff = _compare_row_pair(l_bucket[pair_idx], t_bucket[pair_idx], key_dict)
+                    if not row_has_diff:
+                        matched_rows += 1
+
+        # Propagate Tier-3 per-column cell mismatches back onto ColumnProfileDiff so repair feedback
+        # NEVER reports `failing_columns=[]` when cell values differ!
+        for cd in col_diffs:
+            mm_cnt = col_mismatch_counts.get(cd.column, 0)
+            if mm_cnt > 0:
+                cd.mismatched_cells = mm_cnt
+                cd.passed = False
+                cell_note = f"{mm_cnt} cell value mismatch(es)"
+                cd.note = f"{cd.note}; {cell_note}" if cd.note else cell_note
 
         max_rows = max(len(leg_rows), len(tgt_rows), 1)
         row_match_ratio = 1.0 if (len(leg_rows) == 0 and len(tgt_rows) == 0) else (matched_rows / max_rows)

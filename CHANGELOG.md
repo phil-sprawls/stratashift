@@ -2,6 +2,17 @@
 
 All notable changes to **StrataShift** are documented in this file.
 
+## [0.9.6] - 2026-12-26
+**Fail-closed verifier, keyless whole-row & fixed-decimals parity, differing-column repair feedback, SAS date metadata normalization, gateway truncation/stream-error checks, privacy hardening.**
+
+### Fixed & Improved
+- **No false passes (`parity/verifier.py`):** Modules producing zero outputs fail (`passed=False, overall_score=0.0`) unless explicitly a `macro_library` with no outputs; outputs without a golden baseline fail closed by default (opt-in `parity.allow_missing_baseline: false`).
+- **Keyless whole-row multiset & fixed-decimals comparison (`parity/engine.py`, `parity/duckdb_engine.py`):** Keyless outputs no longer fall back to keying on column 0—they use whole-row multiset reconciliation. Added `parity.comparison_mode: "fixed_decimals"` and `parity.fixed_decimal_places` (Decimal `ROUND_HALF_UP`) to prevent large-number relative-tolerance drift while preserving configurable precision for rates/ratios.
+- **Repair feedback names differing columns (`ColumnProfileDiff.mismatched_cells`, `sanitize_certificate_for_prompt`):** Tier-3 cell mismatches propagate back onto `ColumnProfileDiff` (Python & DuckDB) and `failing_column_names` / `failing_columns` so offsetting value swaps never report `failing_columns=[]`.
+- **SAS date/datetime metadata normalization (`parity/loaders.py`, `parity/engine.py`):** Captures `pyreadstat` column format metadata (`DATE`, `MMDDYY`, `YYMMDD`, `DATETIME`, etc.) and optional `parity.sas_date_columns` / `sas_datetime_columns`, normalizing dates to SAS day numbers (days since `1960-01-01`) and datetimes to SAS seconds.
+- **Gateway truncation & stream error enforcement (`agents/gateway_runtime.py`):** Fails loudly on Anthropic `stop_reason` (`max_tokens`/`refusal`/`model_context_window_exceeded`), OpenAI `finish_reason` (`length`/`content_filter`), Bedrock `stopReason`, SSE `error` events, and premature stream EOF so truncated modules never look complete.
+- **Privacy hardening (`parity/verifier.py`, `agents/gateway_runtime.py`, `agents/gemini_runtime.py`):** Redacts raw execution-error text to exception-type-only in privacy mode (`share_data_samples=False`), and applies DLP `scrub_outbound_text` to all tool results before returning them to LLMs.
+
 ## [0.9.5] - 2026-12-24
 **Privacy-mode repair loop, pluggable verifier, Databricks-first verification, enterprise gateway backend, fixes.**
 

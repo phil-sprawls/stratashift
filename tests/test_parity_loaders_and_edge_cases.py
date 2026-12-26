@@ -486,10 +486,19 @@ def test_verifier_error_paths_and_no_baseline(tmp_path: Path, monkeypatch: pytes
         language="python",
         code="",
     )
+    # Module returns output table with no golden baseline file -> FAILS closed by default (no false pass!)
     certs = verifier.execute_and_verify_unit(unit=unit, artifact=nobase_art)
     assert len(certs) == 1
-    assert certs[0].passed is True
-    assert "no golden baseline" in certs[0].diagnostic_summary
+    assert certs[0].passed is False
+    assert certs[0].overall_score == 0.0
+    assert "No golden baseline" in certs[0].diagnostic_summary
+
+    # Explicit opt-in allow_missing_baseline=True passes cleanly
+    cfg_allow = cfg.model_copy(deep=True)
+    cfg_allow.parity.allow_missing_baseline = True
+    certs_allow = ParityVerifier(cfg_allow).execute_and_verify_unit(unit=unit, artifact=nobase_art)
+    assert len(certs_allow) == 1
+    assert certs_allow[0].passed is True
 
     # databricks_live without env vars -> RuntimeError
     cfg_live = cfg.model_copy(
