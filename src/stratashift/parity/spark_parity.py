@@ -56,6 +56,51 @@ class SparkParitySQLBundle:
         }
 
 
+def generate_spark_keyless_column_diff_sql(
+    *,
+    legacy_table: str,
+    target_table: str,
+    compare_columns: list[str],
+    numeric_columns: list[str] | None = None,
+    fixed_decimal_places: int = 6,
+) -> str:
+    """Generate zero-egress Spark SQL per-column value-multiset diff for keyless Unity Catalog tables.
+
+    Identifies the exact column names whose value multisets differ at lakehouse scale (10M+ rows)
+    without exporting a single data value out of Databricks.
+    """
+    _split_uc_table(legacy_table)
+    _split_uc_table(target_table)
+    num_set = {c.lower() for c in (numeric_columns or [])}
+
+    unions: list[str] = []
+    for col in compare_columns:
+        qc = f"`{col}`"
+        if col.lower() in num_set:
+            expr = f"COALESCE(CAST(ROUND(TRY_CAST({qc} AS DECIMAL(38, 12)), {fixed_decimal_places}) AS STRING), '<NULL>')"
+        else:
+            expr = f"COALESCE(RTRIM(CAST({qc} AS STRING)), '<NULL>')"
+        safe_col = col.replace("'", "''")
+        unions.append(
+            f"""SELECT
+    '{safe_col}' AS column_name,
+    (
+        (SELECT COUNT(*) FROM (SELECT {expr} AS v FROM {legacy_table} EXCEPT ALL SELECT {expr} AS v FROM {target_table}))
+        +
+        (SELECT COUNT(*) FROM (SELECT {expr} AS v FROM {target_table} EXCEPT ALL SELECT {expr} AS v FROM {legacy_table}))
+    ) AS multiset_diff_count"""
+        )
+
+    union_body = "\nUNION ALL\n".join(unions)
+    return (
+        f"-- Zero-Egress Keyless Per-Column Multiset Diff ({legacy_table} vs {target_table})\n"
+        f"SELECT column_name, multiset_diff_count\n"
+        f"FROM (\n{union_body}\n) t\n"
+        f"WHERE multiset_diff_count > 0\n"
+        f"ORDER BY multiset_diff_count DESC, column_name ASC;"
+    )
+
+
 def _split_uc_table(full_name: str) -> tuple[str, str, str]:
     parts = [p.strip("`") for p in full_name.split(".")]
     if len(parts) != 3:

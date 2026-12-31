@@ -116,13 +116,18 @@ def test_loaders_tsv_jsonl_parquet_and_errors(tmp_path: Path) -> None:
 def test_loader_cell_normalization_and_float_parsing() -> None:
     assert is_sas_missing(None) is True
     assert is_sas_missing(float("nan")) is True
-    assert is_sas_missing(".A") is True
+    assert is_sas_missing(".") is True
+    assert is_sas_missing(".A") is False  # distinct special missing preserved by default
+    assert is_sas_missing(".A", preserve_special_missings=False) is True
     assert is_sas_missing(".A", treat_sas_missing_as_null=False) is False
+    assert is_sas_missing("None") is False  # literal string "None" is NOT missing
     assert is_sas_missing("   ") is True
 
     assert normalize_cell("abc   ", trim_trailing_whitespace=True) == "abc"
+    assert normalize_cell("  abc   ", trim_trailing_whitespace=True) == "  abc"
     assert normalize_cell("abc   ", trim_trailing_whitespace=False) == "abc   "
-    assert normalize_cell(".Z", treat_sas_missing_as_null=True) is None
+    assert normalize_cell(".Z", treat_sas_missing_as_null=True) == "<SAS_MISSING:.Z>"
+    assert normalize_cell(".Z", treat_sas_missing_as_null=True, preserve_special_missings=False) is None
     assert normalize_cell(".Z", treat_sas_missing_as_null=False) == ".Z"
 
     assert try_parse_float(None) is None

@@ -294,13 +294,14 @@ def test_v3_duckdb_and_python_parity_agree_on_nan_negzero_duplicates_and_empty(t
     py_eng = ParityEngine(ParityConfig(engine="python"))
     db_eng = ParityEngine(ParityConfig(engine="duckdb"))
 
-    # 3c. SAS missing `.`, `.A`, `NaN`, `null`, `-0.0` vs `+0.0`, and duplicate primary keys
+    # 3c. SAS plain missing `.`, special missing `.A` preserved distinct, `-0.0` vs `+0.0`,
+    # right-trim only, literal "None"/"null" preserved, and duplicate primary keys
     leg = _write_csv(
         tmp_path / "leg_edge.csv",
         ["k", "amt", "lbl"],
         [
             {"k": "1", "amt": "-0.0", "lbl": "ok  "},
-            {"k": "1", "amt": ".", "lbl": "NaN"},
+            {"k": "1", "amt": ".", "lbl": "None"},
             {"k": "2", "amt": ".A", "lbl": "null"},
         ],
     )
@@ -309,8 +310,8 @@ def test_v3_duckdb_and_python_parity_agree_on_nan_negzero_duplicates_and_empty(t
         ["k", "amt", "lbl"],
         [
             {"k": "1", "amt": "0.0", "lbl": "ok"},
-            {"k": "1", "amt": "", "lbl": ""},
-            {"k": "2", "amt": "", "lbl": ""},
+            {"k": "1", "amt": "", "lbl": "None"},
+            {"k": "2", "amt": ".A", "lbl": "null"},
         ],
     )
     c_py = py_eng.compare_files(unit_id="u_e", dataset_name="edge", legacy_path=leg, target_path=tgt, key_columns=["k"])

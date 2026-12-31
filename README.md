@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
 [![PyPI](https://img.shields.io/pypi/v/stratashift.svg)](https://pypi.org/project/stratashift/)
-[![Version](https://img.shields.io/badge/version-v0.9.6-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
+[![Version](https://img.shields.io/badge/version-v0.9.7-emerald.svg)](https://github.com/phil-sprawls/stratashift/releases)
 
 **Open-source, model-agnostic SAS → Databricks Migration Engine, Mixed-Estate Control Plane, and Auditable Data Parity Proof Platform.**
 
@@ -165,7 +165,7 @@ Explore standalone zero-server HTML reports included in the repository:
 - [docs/v05_forensic_pruning_demo.html](docs/v05_forensic_pruning_demo.html) — Kill-Before-Convert CFO Pruning Scorecard
 - [docs/redteam_hardening_report.html](docs/redteam_hardening_report.html) — 8-Vector Adversarial Red-Team Hardening Report
 
-### Built-In MCP Server (19 Tools for Claude Code, Cursor & Antigravity)
+### Built-In MCP Server (20 Tools for Claude Code, Cursor & Antigravity)
 Launch the zero-dependency JSON-RPC 2.0 stdio MCP server via `stratashift mcp-serve` to expose discovery, SAS log/MPRINT analysis, Excel bridge, parity (`verify`, `spark-parity-sql`, `verify-stat`), root sources, shadow burn-in, forensic pruning, deterministic pre-compilation, self-service notebook conversion, scheduler bridge, Entra ID UC grants, UAT packs, compliance dossiers, and coding-agent onboarding (`stratashift_init_agent`) directly to your approved coding agent. See [docs/AGENT_QUARTERBACK_QUICKSTART.md](docs/AGENT_QUARTERBACK_QUICKSTART.md), [AGENTS.md](AGENTS.md), and [CLAUDE.md](CLAUDE.md).
 
 ---

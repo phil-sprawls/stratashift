@@ -40,7 +40,13 @@ class Verifier(Protocol):
 
 
 def _redact_execution_error(diagnostic_summary: str) -> str:
-    """Return a privacy-safe execution error summary with zero raw data/row/cell text."""
+    """Return a privacy-safe execution error summary with zero raw data/row/cell text.
+
+    0-row schema smoke-run errors never read any data values, so their structural
+    syntax/column diagnostics can safely pass through.
+    """
+    if diagnostic_summary.startswith("Execution error during 0-row smoke run:"):
+        return diagnostic_summary
     import re as _re
 
     m = _re.search(r":\s*([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))\b", diagnostic_summary)

@@ -69,6 +69,8 @@ class AgentResponse:
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
     stop_reason: str = ""
     truncated: bool = False
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
 
 
 class AgentBackend(Protocol):

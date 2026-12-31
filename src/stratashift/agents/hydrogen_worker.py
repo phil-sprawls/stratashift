@@ -26,6 +26,10 @@ from stratashift.agents.gemini_runtime import (
 )
 from stratashift.agents.tools import WorkspaceToolbelt
 from stratashift.config import MigrationConfig
+from stratashift.governance.prescreen import (
+    build_report_only_capture_plan,
+    extract_period_parameters,
+)
 from stratashift.models import (
     ArchitectureContract,
     GeneratedArtifact,
@@ -34,6 +38,7 @@ from stratashift.models import (
     SwarmTaskEvent,
     UnitStatus,
 )
+from stratashift.parity.smoke import collect_input_schemas_from_dir, smoke_run_module
 from stratashift.parity.verifier import sanitize_certificate_for_prompt
 from stratashift.state import StateStore
 
@@ -74,7 +79,10 @@ Your mission:
    MERGE overwrite behavior, date epoch/interval boundaries, custom formats, and string trimming).
 3. Produce production Python modules that expose `run_databricks(spark, catalog: str)` for Databricks Delta Lake execution.
    (Only emit an optional `run_local(inputs_dir: Path, outputs_dir: Path) -> dict[str, Path]` when local Python/DuckDB execution is explicitly requested.)
-4. Respond ONLY with a valid JSON object matching:
+4. Preserve SAS row order (`_sas_row_num`) whenever logic is order-dependent (`MONOTONIC()`, `FIRST.`/`LAST.`, `NODUPKEY` tie-breaks, hash "first row wins", `INOBS=`, ordered summation), and drop `_sas_row_num` before writing final output tables.
+5. Turn hard-coded periods (dated dataset names like `claims_202301`, hard-coded date literals, `TODAY()`/`DATE()`) into explicit runtime `PARAMS` inputs.
+6. For report-only programs (`PROC PRINT`, `PROC FREQ`, `PROC MEANS`), emit comparable summary tables (matching `ODS OUTPUT` / `OneWayFreqs` / `Summary` tabular outputs) rather than returning zero outputs.
+7. Respond ONLY with a valid JSON object matching:
    {
      "code": "<complete Python module source>",
      "test_code": "<pytest unit test module source>",
@@ -100,9 +108,13 @@ Required module contract:
    - Use `try_divide(a, b)` for division, `try_cast(...)` / `try_to_timestamp(...)` for parsing/casting, and explicit casts in mixed-type comparisons.
    - Always alias joined DataFrames and select columns explicitly to avoid ambiguous column references.
    - NEVER use `eval(...)` or `exec(...)`.
-5. Honest gaps:
+5. SAS Row Order, Periods & Report-Only PROCs:
+   - Carry `_sas_row_num` on inputs for order-dependent operations (`MONOTONIC()`, `FIRST.`/`LAST.`, `NODUPKEY` tie-breaks, hash "first row wins", `INOBS=`, summation order), and drop `_sas_row_num` before final writes.
+   - Convert hard-coded period suffixes (`claims_202301`), hardcoded date literals, and `TODAY()`/`DATE()` into `PARAMS` inputs.
+   - Convert report-only PROCs (`PROC PRINT`, `PROC FREQ`, `PROC MEANS`) into comparable summary tables registered as `WORK.<MEMBER>` or written to `schema`.
+6. Honest gaps:
    - If a SAS step or PROC cannot be faithfully converted with verified semantics, DO NOT guess — list it in `UNSUPPORTED` and raise `NotImplementedError("<clear reason>")` at that step.
-6. Respond ONLY with a valid JSON object matching:
+7. Respond ONLY with a valid JSON object matching:
    {
      "code": "<complete Python module source>",
      "test_code": "<pytest unit test module source>",
@@ -219,6 +231,43 @@ class HydrogenWorker:
             for h in unit.hazards
         ) or "None detected."
 
+        period_params = extract_period_parameters(source_code)
+        period_section = ""
+        if period_params:
+            suggested_p = {p.param_name: p.suggested_default for p in period_params}
+            period_section = (
+                f"\n## Detected Hard-Coded Periods (Parameterize into `PARAMS`)\n"
+                f"Suggested `PARAMS`: `{json.dumps(suggested_p)}`\n"
+                + "\n".join(
+                    f"- `{p.raw_match}` ({p.kind}) -> parameter `{p.param_name}`"
+                    for p in period_params
+                )
+                + "\n"
+            )
+
+        report_caps = build_report_only_capture_plan(source_code)
+        report_section = ""
+        if report_caps and not unit.outputs_written:
+            report_section = (
+                "\n## Report-Only PROC Table Capture\n"
+                "This script uses report-only PROCs (`PROC PRINT`/`FREQ`/`MEANS`). Emit comparable tabular summary outputs:\n"
+                + "\n".join(
+                    f"- {c.proc_name} (input `{c.input_dataset or 'active'}`) -> output table `{c.suggested_output_table}` (SAS ODS `{c.ods_table_name}`)"
+                    for c in report_caps
+                )
+                + "\n"
+            )
+
+        row_order_section = ""
+        if self.config.databricks.preserve_sas_row_order:
+            row_col = self.config.databricks.row_order_column
+            row_order_section = (
+                f"\n## SAS Row-Order Preservation\n"
+                f"Input tables carry `{row_col}` for deterministic SAS physical row order "
+                f"(`MONOTONIC()`, `FIRST.`/`LAST.`, `NODUPKEY`, hash first-row-wins, `INOBS=`, summation order). "
+                f"Drop `{row_col}` before writing final output tables.\n"
+            )
+
         return (
             f"## Migration Unit: `{unit.unit_id}` (`{unit.source_path}`)\n"
             f"- Source platform: {unit.platform}\n"
@@ -227,7 +276,8 @@ class HydrogenWorker:
             f"- Inputs read: {unit.inputs_read}\n"
             f"- Outputs written: {unit.outputs_written}\n"
             f"- Dependencies already migrated: {unit.dependencies}\n\n"
-            f"## Semantic Hazards Detected\n{hazards_text}\n\n"
+            f"## Semantic Hazards Detected\n{hazards_text}\n"
+            f"{period_section}{report_section}{row_order_section}\n"
             f"## Neon Architecture Contract\n"
             f"- Shared module: `{contract.shared_utilities_module}`\n"
             f"- Table mapping: {json.dumps(contract.table_mapping)}\n"
@@ -355,20 +405,50 @@ class HydrogenWorker:
             self.write_artifact_files(current_artifact)
             self.state.save_artifact(current_artifact)
 
+            # Pre-flight 0-row schema smoke-run before spending an external warehouse/SAS verification run
+            smoke_failed_cert: ParityCertificate | None = None
+            if (
+                self.config.swarm.smoke_run_before_verify
+                and self.config.target_platform == "databricks"
+                and current_artifact.code.strip()
+            ):
+                input_schemas = collect_input_schemas_from_dir(self.config.golden_inputs_dir)
+                smoke_res = smoke_run_module(
+                    current_artifact.code,
+                    input_schemas=input_schemas,
+                    catalog=self.config.databricks.catalog,
+                    schema=self.config.databricks.scratch_schema or self.config.databricks.silver_schema,
+                    output_dir=self.config.output_dir,
+                    preserve_sas_row_order=self.config.databricks.preserve_sas_row_order,
+                    row_order_column=self.config.databricks.row_order_column,
+                )
+                if not smoke_res.passed:
+                    smoke_failed_cert = ParityCertificate(
+                        certificate_id=f"cert_{unit.unit_id}_smoke_err_{attempt}",
+                        unit_id=unit.unit_id,
+                        dataset_name=unit.outputs_written[0] if unit.outputs_written else unit.unit_id,
+                        passed=False,
+                        overall_score=0.0,
+                        diagnostic_summary=f"Execution error during 0-row smoke run: {smoke_res.error_type}: {smoke_res.error_summary}",
+                    )
+
             # Execute & prove parity
             self.state.update_unit_status(unit.unit_id, UnitStatus.VERIFYING, attempts=attempt)
-            try:
-                last_certs = await self.verify_unit(unit, current_artifact)
-            except Exception as exc:  # noqa: BLE001
-                err_cert = ParityCertificate(
-                    certificate_id=f"cert_{unit.unit_id}_exec_err_{attempt}",
-                    unit_id=unit.unit_id,
-                    dataset_name=unit.outputs_written[0] if unit.outputs_written else unit.unit_id,
-                    passed=False,
-                    overall_score=0.0,
-                    diagnostic_summary=f"Execution error during parity run: {type(exc).__name__}: {exc}",
-                )
-                last_certs = [err_cert]
+            if smoke_failed_cert is not None:
+                last_certs = [smoke_failed_cert]
+            else:
+                try:
+                    last_certs = await self.verify_unit(unit, current_artifact)
+                except Exception as exc:  # noqa: BLE001
+                    err_cert = ParityCertificate(
+                        certificate_id=f"cert_{unit.unit_id}_exec_err_{attempt}",
+                        unit_id=unit.unit_id,
+                        dataset_name=unit.outputs_written[0] if unit.outputs_written else unit.unit_id,
+                        passed=False,
+                        overall_score=0.0,
+                        diagnostic_summary=f"Execution error during parity run: {type(exc).__name__}: {exc}",
+                    )
+                    last_certs = [err_cert]
 
             for cert in last_certs:
                 self.state.save_certificate(cert)

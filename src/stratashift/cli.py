@@ -42,6 +42,8 @@ from stratashift.governance import (
     load_runtime_telemetry,
     load_sources_overlay,
     parse_schedule,
+    prescreen_estate,
+    render_prescreen_markdown,
     sync_uc_routing_views,
 )
 from stratashift.models import (
@@ -289,14 +291,23 @@ def migrate(
 def verify(
     legacy_file: Path = typer.Argument(..., exists=True, help="Golden legacy dataset (CSV/TSV/Parquet/SAS7BDAT/XPT)."),
     target_file: Path = typer.Argument(..., exists=True, help="Migrated target dataset."),
-    keys: str | None = typer.Option(None, "--keys", "-k", help="Comma-separated primary/composite key columns."),
+    keys: str | None = typer.Option(None, "--keys", "-k", help="Comma-separated primary/composite key columns (omit for fast whole-row multiset comparison)."),
     waivers: Path | None = typer.Option(None, "--waivers", help="Optional signed parity_waivers.yaml file."),
     engine: str = typer.Option("auto", "--engine", "-e", help="Parity engine: auto (DuckDB when available), duckdb, or python."),
+    comparison_mode: str = typer.Option("fixed_decimals", "--comparison-mode", help="'fixed_decimals' (default) or 'tolerance'."),
+    decimals: int | None = typer.Option(6, "--decimals", help="Fixed decimal places when comparison_mode='fixed_decimals' (e.g. 2 for currency, 6 for rates)."),
+    sas_date_cols: str | None = typer.Option(None, "--sas-date-cols", help="Comma-separated columns to normalize as SAS day numbers."),
     out_cert: Path | None = typer.Option(None, "--out", "-o", help="Write ParityCertificate JSON to path."),
 ) -> None:
     """Run standalone multi-tier data parity verification between any two datasets."""
     key_list = [k.strip() for k in keys.split(",") if k.strip()] if keys else None
-    parity_cfg = ParityConfig(engine=engine)  # type: ignore[arg-type]
+    date_list = [c.strip() for c in sas_date_cols.split(",") if c.strip()] if sas_date_cols else []
+    parity_cfg = ParityConfig(
+        engine=engine,  # type: ignore[arg-type]
+        comparison_mode=comparison_mode,  # type: ignore[arg-type]
+        fixed_decimal_places=decimals,
+        sas_date_columns=date_list,
+    )
     cert = ParityEngine(parity_cfg).compare_files(
         unit_id="standalone",
         dataset_name=legacy_file.stem,
@@ -1926,6 +1937,66 @@ def init_agent_cmd(
             border_style="cyan",
         )
     )
+
+
+@app.command("prescreen")
+def prescreen_cmd(
+    source_dir: Path = typer.Argument(..., exists=True, help="Directory of SAS scripts to pre-screen before spending SAS runs."),
+    project_name: str = typer.Option("enterprise-migration", "--project", "-p"),
+    known_librefs: str | None = typer.Option(
+        None,
+        "--known-librefs",
+        help="Comma-separated pre-configured SAS librefs (e.g. 'bronze,silver,gold') from autoexec.sas.",
+    ),
+    out_json: Path | None = typer.Option(None, "--out-json", help="Optional path to write PreScreenReport JSON."),
+    out_md: Path | None = typer.Option(None, "--out-md", help="Optional path to write Markdown readiness report."),
+) -> None:
+    """Statically pre-screen SAS code to predict blockers (missing libs, DB writes, logins, periods, report-only) before running SAS."""
+    units = registry.get_source("sas").discover(source_dir)
+    lib_set = {x.strip().lower() for x in known_librefs.split(",") if x.strip()} if known_librefs else None
+    report = prescreen_estate(
+        units,
+        project_name=project_name,
+        workspace_root=source_dir,
+        known_librefs=lib_set,
+    )
+
+    table = Table(title=f"StrataShift Pre-Screen Readiness — {project_name}", header_style="bold cyan")
+    table.add_column("Unit")
+    table.add_column("Verdict")
+    table.add_column("Blockers")
+    table.add_column("Suggested PARAMS")
+    for u in report.units:
+        v_color = {
+            "ready_to_prove": "green",
+            "needs_period_params": "yellow",
+            "report_only_table_capture": "cyan",
+            "blocked_infrastructure": "red",
+        }.get(u.verdict.value, "white")
+        table.add_row(
+            u.unit_id,
+            f"[{v_color}]{u.verdict.value}[/{v_color}]",
+            ", ".join(b.code.value for b in u.blockers) or "—",
+            ", ".join(f"{k}={v}" for k, v in u.suggested_params.items()) or "—",
+        )
+    console.print(table)
+    console.print(
+        Panel.fit(
+            f"Total Units : [bold]{report.total_units}[/bold]  |  "
+            f"Ready : [bold green]{report.ready_count}[/bold green]  |  "
+            f"Needs Period Params : [bold yellow]{report.needs_period_params_count}[/bold yellow]  |  "
+            f"Report-Only : [bold cyan]{report.report_only_count}[/bold cyan]  |  "
+            f"Blocked : [bold red]{report.blocked_count}[/bold red]\n"
+            f"Est. Wasted SAS Runs Avoided : [bold magenta]{report.estimated_sas_runs_saved}[/bold magenta]",
+            title="Pre-Screen Readiness Summary",
+        )
+    )
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if out_md is not None:
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(render_prescreen_markdown(report), encoding="utf-8")
 
 
 if __name__ == "__main__":

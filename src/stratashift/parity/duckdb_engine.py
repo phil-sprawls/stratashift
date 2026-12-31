@@ -51,19 +51,29 @@ def _floats_close(a: float, b: float, *, abs_tol: float, rel_tol: float) -> bool
 
 
 def _norm_cell_sql(col_ident: str, cfg: ParityConfig) -> str:
-    """SQL expression normalizing SAS missing tokens and trailing whitespace to VARCHAR/NULL."""
+    """SQL expression normalizing SAS missing tokens and trailing whitespace (right-trim only).
+
+    Preserves literal 'None'/'null'/'nan' strings and keeps SAS special missing tokens
+    (._, .A-.Z) distinct from plain '.' (NULL) when `preserve_special_missings=True`.
+    """
     base = f"CAST({col_ident} AS VARCHAR)"
     if cfg.trim_trailing_whitespace:
         base = f"RTRIM({base})"
-    if cfg.treat_sas_missing_as_null:
+    if not cfg.treat_sas_missing_as_null:
+        return base
+    if cfg.preserve_special_missings:
         return (
-            f"CASE WHEN {base} IS NULL "
-            f"OR TRIM({base}) = '' "
-            f"OR LOWER(TRIM({base})) IN ('null', 'none', 'nan') "
-            f"OR regexp_matches(TRIM({base}), '^\\.(?:_|[A-Za-z])?$') "
-            f"THEN NULL ELSE {base} END"
+            f"CASE WHEN {base} IS NULL OR RTRIM({base}) = '' OR RTRIM({base}) = '.' THEN NULL "
+            f"WHEN regexp_matches(RTRIM({base}), '^\\.(?:_|[A-Za-z])$') "
+            f"THEN CONCAT('<SAS_MISSING:', UPPER(RTRIM({base})), '>') "
+            f"ELSE {base} END"
         )
-    return base
+    return (
+        f"CASE WHEN {base} IS NULL "
+        f"OR RTRIM({base}) = '' "
+        f"OR regexp_matches(RTRIM({base}), '^\\.(?:_|[A-Za-z])?$') "
+        f"THEN NULL ELSE {base} END"
+    )
 
 
 def _load_table_into_duckdb(con: Any, view_name: str, path: Path) -> list[str]:
@@ -129,17 +139,19 @@ def _infer_column_types_and_profiles(
             SELECT
                 COUNT(*) AS total_rows,
                 COUNT(*) FILTER (WHERE {qc} IS NULL) AS null_cnt,
-                COUNT(*) FILTER (WHERE {qc} IS NOT NULL) AS non_null_cnt,
+                COUNT(*) FILTER (WHERE {qc} IS NOT NULL AND NOT starts_with({qc}, '<SAS_MISSING:')) AS non_null_cnt,
                 COUNT(*) FILTER (
                     WHERE {qc} IS NOT NULL
+                    AND NOT starts_with({qc}, '<SAS_MISSING:')
                     AND TRY_CAST({qc} AS DOUBLE) IS NOT NULL
                     AND isfinite(TRY_CAST({qc} AS DOUBLE))
-                    AND NOT regexp_matches(TRIM({qc}), '^[+-]?0[0-9]+$')
-                    AND NOT regexp_matches(TRIM({qc}), '^[+-]?[0-9]{{16,}}$')
+                    AND NOT regexp_matches(RTRIM({qc}), '^[+-]?0[0-9]+$')
+                    AND NOT regexp_matches(RTRIM({qc}), '^[+-]?[0-9]{{16,}}$')
                 ) AS num_cnt,
                 COUNT(*) FILTER (
                     WHERE {qc} IS NOT NULL
-                    AND regexp_matches(TRIM({qc}), '^\\d{{4}}-\\d{{2}}-\\d{{2}}(?:[T ]\\d{{2}}:\\d{{2}}:\\d{{2}})?')
+                    AND NOT starts_with({qc}, '<SAS_MISSING:')
+                    AND regexp_matches(RTRIM({qc}), '^\\d{{4}}-\\d{{2}}-\\d{{2}}(?:[T ]\\d{{2}}:\\d{{2}}:\\d{{2}})?')
                 ) AS date_cnt,
                 ROUND(SUM(TRY_CAST({qc} AS DOUBLE)), 6) AS num_sum,
                 ROUND(AVG(TRY_CAST({qc} AS DOUBLE)), 6) AS num_avg,
@@ -172,15 +184,29 @@ def _infer_column_types_and_profiles(
     return profiles
 
 
+def _decimal_round_sql(qc: str, precision: int) -> str:
+    """Exact Decimal HALF_UP rounding in DuckDB matching Python's Decimal(ROUND_HALF_UP)."""
+    zero_str = "0" if precision <= 0 else ("0." + "0" * precision)
+    # DuckDB DECIMAL ROUND() uses exact decimal half-away-from-zero (identical to Python Decimal ROUND_HALF_UP).
+    # Fall back to DOUBLE for values outside DECIMAL(38,12) range (e.g. scientific notation 1e30).
+    dec_scale = max(precision, 12)
+    return (
+        f"CASE WHEN {qc} IS NULL THEN '<NULL>' "
+        f"WHEN starts_with({qc}, '<SAS_MISSING:') THEN {qc} "
+        f"WHEN TRY_CAST({qc} AS DECIMAL(38, {dec_scale})) IS NOT NULL THEN "
+        f"  CASE WHEN ROUND(TRY_CAST({qc} AS DECIMAL(38, {dec_scale})), {precision}) = 0 THEN '{zero_str}' "
+        f"  ELSE CAST(CAST(ROUND(TRY_CAST({qc} AS DECIMAL(38, {dec_scale})), {precision}) AS DECIMAL(38, {precision})) AS VARCHAR) END "
+        f"WHEN TRY_CAST({qc} AS DOUBLE) IS NOT NULL THEN "
+        f"  CASE WHEN ABS(ROUND(TRY_CAST({qc} AS DOUBLE), {precision})) = 0 THEN '{zero_str}' "
+        f"  ELSE printf('%.{precision}f', ROUND(TRY_CAST({qc} AS DOUBLE), {precision})) END "
+        f"ELSE {qc} END"
+    )
+
+
 def _canonical_col_sql(col: str, col_type: str, *, precision: int = 6) -> str:
     qc = _q(col)
     if col_type == "numeric":
-        zero_str = "0" if precision <= 0 else ("0." + "0" * precision)
-        return (
-            f"CASE WHEN {qc} IS NULL THEN '<NULL>' "
-            f"WHEN ABS(ROUND(TRY_CAST({qc} AS DOUBLE), {precision})) = 0 THEN '{zero_str}' "
-            f"ELSE printf('%.{precision}f', ROUND(TRY_CAST({qc} AS DOUBLE), {precision})) END"
-        )
+        return _decimal_round_sql(qc, precision)
     return f"COALESCE({qc}, '<NULL>')"
 
 
@@ -280,7 +306,25 @@ def compare_files_duckdb(
             if lp["nulls"] != tp["nulls"]:
                 notes.append(f"Null count mismatch: legacy={lp['nulls']}, target={tp['nulls']}")
             if l_type == "numeric" and t_type == "numeric" and lp["sum"] is not None and tp["sum"] is not None:
-                if not _floats_close(
+                fixed_dp_t2 = (
+                    None
+                    if config.comparison_mode == "tolerance"
+                    else (config.fixed_decimal_places if config.fixed_decimal_places is not None else 6)
+                )
+                if fixed_dp_t2 is not None:
+                    qc = _q(col)
+                    dec_sc = max(fixed_dp_t2, 12)
+                    l_qrow = con.execute(
+                        f"SELECT SUM(CAST(ROUND(TRY_CAST({qc} AS DECIMAL(38, {dec_sc})), {fixed_dp_t2}) AS DECIMAL(38, {fixed_dp_t2}))) FROM leg_norm WHERE {qc} IS NOT NULL AND NOT starts_with({qc}, '<SAS_MISSING:')"
+                    ).fetchone()
+                    t_qrow = con.execute(
+                        f"SELECT SUM(CAST(ROUND(TRY_CAST({qc} AS DECIMAL(38, {dec_sc})), {fixed_dp_t2}) AS DECIMAL(38, {fixed_dp_t2}))) FROM tgt_norm WHERE {qc} IS NOT NULL AND NOT starts_with({qc}, '<SAS_MISSING:')"
+                    ).fetchone()
+                    l_qsum = l_qrow[0] if l_qrow else None
+                    t_qsum = t_qrow[0] if t_qrow else None
+                    if l_qsum != t_qsum:
+                        notes.append(f"Sum drift (fixed {fixed_dp_t2}dp): legacy={l_qsum}, target={t_qsum}")
+                elif not _floats_close(
                     lp["sum"],
                     tp["sum"],
                     abs_tol=config.float_abs_tol * max(1, lp["non_nulls"]),
@@ -347,9 +391,9 @@ def compare_files_duckdb(
             ]
 
         fixed_dp = (
-            config.fixed_decimal_places
-            if config.fixed_decimal_places is not None
-            else (2 if config.comparison_mode == "fixed_decimals" else None)
+            None
+            if config.comparison_mode == "tolerance"
+            else (config.fixed_decimal_places if config.fixed_decimal_places is not None else 6)
         )
         key_precision = fixed_dp if fixed_dp is not None else 6
         # When no key_columns are supplied, use ALL common columns for whole-row multiset matching (never col 0!)
@@ -405,16 +449,16 @@ def compare_files_duckdb(
                 qc = _q(col)
                 is_num = leg_profiles[col]["dtype"] == "numeric" and tgt_profiles[col]["dtype"] == "numeric"
                 if is_num and fixed_dp is not None:
-                    diff_pred = (
-                        f"((l.{qc} IS NULL) != (t.{qc} IS NULL) OR ("
-                        f"l.{qc} IS NOT NULL AND t.{qc} IS NOT NULL AND "
-                        f"ROUND(TRY_CAST(l.{qc} AS DOUBLE), {fixed_dp}) != ROUND(TRY_CAST(t.{qc} AS DOUBLE), {fixed_dp})"
-                        f"))"
-                    )
+                    l_canon = _decimal_round_sql(f"l.{qc}", fixed_dp)
+                    t_canon = _decimal_round_sql(f"t.{qc}", fixed_dp)
+                    diff_pred = f"({l_canon} != {t_canon})"
                 elif is_num:
                     diff_pred = (
-                        f"((l.{qc} IS NULL) != (t.{qc} IS NULL) OR ("
+                        f"((l.{qc} IS NULL) != (t.{qc} IS NULL) OR "
+                        f"starts_with(COALESCE(l.{qc}, ''), '<SAS_MISSING:') != starts_with(COALESCE(t.{qc}, ''), '<SAS_MISSING:') OR "
+                        f"(starts_with(COALESCE(l.{qc}, ''), '<SAS_MISSING:') AND l.{qc} != t.{qc}) OR ("
                         f"l.{qc} IS NOT NULL AND t.{qc} IS NOT NULL AND "
+                        f"NOT starts_with(l.{qc}, '<SAS_MISSING:') AND NOT starts_with(t.{qc}, '<SAS_MISSING:') AND "
                         f"ABS(TRY_CAST(l.{qc} AS DOUBLE) - TRY_CAST(t.{qc} AS DOUBLE)) > "
                         f"GREATEST({config.float_abs_tol}, {config.float_rel_tol} * GREATEST(ABS(TRY_CAST(l.{qc} AS DOUBLE)), ABS(TRY_CAST(t.{qc} AS DOUBLE))))"
                         f"))"
@@ -569,6 +613,47 @@ def compare_files_duckdb(
                 ).fetchone()
                 diff_row_cnt = int(diff_cnt_row[0]) if diff_cnt_row else 0
                 matched_rows = max(0, paired_rows - diff_row_cnt)
+
+            # Fast vectorized per-column value-multiset diff for keyless outputs when whole-row
+            # comparison fails — ensures DuckDB ALWAYS names differing columns (never failing_columns=[]!)
+            if (not resolved_keys) and (missing_in_target > 0 or extra_in_target > 0):
+                for col in common_cols:
+                    if col.lower() in waived_columns:
+                        continue
+                    c_expr = _canonical_col_sql(col, leg_profiles[col]["dtype"], precision=key_precision)
+                    t_expr = _canonical_col_sql(col, tgt_profiles[col]["dtype"], precision=key_precision)
+                    mm_row = con.execute(
+                        f"""
+                        SELECT
+                            (SELECT COUNT(*) FROM (
+                                SELECT {c_expr} AS v FROM leg_norm
+                                EXCEPT ALL
+                                SELECT {t_expr} AS v FROM tgt_norm
+                            ))
+                            +
+                            (SELECT COUNT(*) FROM (
+                                SELECT {t_expr} AS v FROM tgt_norm
+                                EXCEPT ALL
+                                SELECT {c_expr} AS v FROM leg_norm
+                            ))
+                        """
+                    ).fetchone()
+                    col_multiset_diff = int(mm_row[0]) if mm_row else 0
+                    if col_multiset_diff > 0:
+                        # Divide symmetric multiset delta cleanly (each changed value contributes 1 missing + 1 extra)
+                        est_cells = max(1, (col_multiset_diff + 1) // 2)
+                        col_mismatch_counts[col] = max(col_mismatch_counts.get(col, 0), est_cells)
+                if not col_mismatch_counts:
+                    # Every column's value multiset matched individually -> pure cross-row permutation/swap!
+                    for col in common_cols:
+                        if col.lower() in waived_columns:
+                            continue
+                        qc = _q(col)
+                        dist_row = con.execute(f"SELECT COUNT(DISTINCT {qc}) FROM leg_norm").fetchone()
+                        if dist_row and int(dist_row[0]) > 1:
+                            col_mismatch_counts[col] = max(missing_in_target, extra_in_target)
+                if mismatched_cells == 0 and col_mismatch_counts:
+                    mismatched_cells = max(col_mismatch_counts.values())
 
         # Propagate Tier-3 per-column cell mismatches back onto ColumnProfileDiff
         for cd in col_diffs:

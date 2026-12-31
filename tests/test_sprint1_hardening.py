@@ -119,7 +119,7 @@ def test_duckdb_parity_matches_python_engine_and_handles_waivers(tmp_path: Path)
         tgt,
         fields,
         [
-            {"id": "3", "name": "CHARLIE", "amount": "", "note": ""},
+            {"id": "3", "name": "CHARLIE", "amount": "", "note": "._"},
             {"id": "1", "name": "ALICE", "amount": "100.0000001", "note": ""},
             {"id": "2", "name": "BOB", "amount": "250.50", "note": "OK"},
         ],
@@ -154,7 +154,7 @@ def test_duckdb_parity_matches_python_engine_and_handles_waivers(tmp_path: Path)
         [
             {"id": "1", "name": "ALICE_FIXED", "amount": "100.00", "note": ""},
             {"id": "2", "name": "BOB", "amount": "250.50", "note": "OK"},
-            {"id": "3", "name": "CHARLIE", "amount": "", "note": ""},
+            {"id": "3", "name": "CHARLIE", "amount": "", "note": "._"},
         ],
     )
     fail_cert = ParityEngine(ParityConfig(engine="duckdb")).compare_files(

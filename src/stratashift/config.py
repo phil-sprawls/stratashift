@@ -142,6 +142,10 @@ class GatewayConfig(BaseModel):
         default=False,
         description="Enable SSE streaming on gateway requests so long generations avoid corporate gateway idle timeouts.",
     )
+    prompt_caching: bool = Field(
+        default=False,
+        description="Opt-in prompt caching (Anthropic `cache_control: ephemeral` on system prompts & tools) to cut token costs.",
+    )
     anthropic_version: str = Field(
         default="2023-06-01",
         description="Anthropic API version header when using provider='anthropic_gateway'.",
@@ -282,6 +286,13 @@ class SwarmConfig(BaseModel):
         default=True,
         description="Distill verified repair helpers & invariants into shared/sas_compat.py for later waves.",
     )
+    smoke_run_before_verify: bool = Field(
+        default=True,
+        description=(
+            "Pre-flight execute generated modules on 0-row schema-only empty tables before calling the "
+            "external verifier, routing syntax/import/column/runtime errors straight back to repair."
+        ),
+    )
 
 
 class ParityConfig(BaseModel):
@@ -307,7 +318,14 @@ class ParityConfig(BaseModel):
     )
     treat_sas_missing_as_null: bool = Field(
         default=True,
-        description="Map SAS missing tokens ('.', '._', '.A'-'.Z', empty string) to NULL.",
+        description="Map plain SAS missing token ('.' and blank trailing-trimmed strings) to NULL without collapsing literal 'None'/'null' strings.",
+    )
+    preserve_special_missings: bool = Field(
+        default=True,
+        description=(
+            "Keep SAS special missing values (._, .A-.Z) distinct from plain '.' (NULL) and from each other "
+            "so .A != .B and .A != NULL during parity comparison."
+        ),
     )
     max_diff_samples: int = Field(
         default=25,
@@ -329,20 +347,20 @@ class ParityConfig(BaseModel):
         default="auto",
         description="Local parity execution engine: 'auto' (DuckDB when available, else Python), 'duckdb', or 'python'.",
     )
-    comparison_mode: Literal["tolerance", "fixed_decimals"] = Field(
-        default="tolerance",
+    comparison_mode: Literal["fixed_decimals", "tolerance"] = Field(
+        default="fixed_decimals",
         description=(
-            "Numeric comparison mode: 'tolerance' (float_abs_tol / float_rel_tol) or 'fixed_decimals' "
-            "(round numerics to `fixed_decimal_places` decimal places via Decimal HALF_UP before exact comparison)."
+            "Numeric comparison mode: 'fixed_decimals' (default — round numerics to `fixed_decimal_places` via "
+            "exact Decimal HALF_UP in both Python and DuckDB) or 'tolerance' (float_abs_tol / float_rel_tol)."
         ),
     )
     fixed_decimal_places: int | None = Field(
-        default=None,
+        default=6,
         ge=0,
         le=12,
         description=(
-            "Optional fixed decimal places for numeric comparison (e.g. 2 for currency, 6 for rates/ratios). "
-            "When set (or when comparison_mode='fixed_decimals', defaulting to 2), prevents large-number relative-tolerance drift."
+            "Fixed decimal places for numeric comparison (default 6: catches large-number drift like 12,345,678.90 "
+            "vs 12,345,800 while preserving precision for rates/ratios; set to 2 for currency or None with comparison_mode='tolerance')."
         ),
     )
     sas_date_columns: list[str] = Field(
@@ -406,6 +424,18 @@ class DatabricksTargetConfig(BaseModel):
     output_table_prefix: str = Field(
         default="",
         description="Optional prefix prepended to generated output table names (e.g. 'dev_' or 'stg_').",
+    )
+    preserve_sas_row_order: bool = Field(
+        default=True,
+        description=(
+            "Carry SAS physical row order via `row_order_column` on input tables so order-dependent SAS logic "
+            "(MONOTONIC(), FIRST./LAST., NODUPKEY tie-breaks, hash first-row-wins, INOBS=, summation order) "
+            "matches SAS deterministically."
+        ),
+    )
+    row_order_column: str = Field(
+        default="_sas_row_num",
+        description="Monotonic row-order column name used when `preserve_sas_row_order=True` (dropped before final write).",
     )
 
 

@@ -550,6 +550,8 @@ class EnterpriseGatewayBackend:
         messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
         total_in = 0
         total_out = 0
+        total_cache_read = 0
+        total_cache_create = 0
         tool_calls_executed = 0
         tool_trace: list[dict[str, Any]] = []
         last_id = ""
@@ -559,16 +561,32 @@ class EnterpriseGatewayBackend:
         max_tokens = max(self.config.max_output_tokens, budget + 2048)
 
         for _turn in range(max_turns):
+            system_payload: Any = (
+                [
+                    {
+                        "type": "text",
+                        "text": system_instruction,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]
+                if self.gw.prompt_caching
+                else system_instruction
+            )
             payload: dict[str, Any] = {
                 "model": model,
                 "max_tokens": max_tokens,
-                "system": system_instruction,
+                "system": system_payload,
                 "messages": messages,
             }
             if thinking_level in ("high", "xhigh"):
                 payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
             if anthropic_tools:
-                payload["tools"] = anthropic_tools
+                if self.gw.prompt_caching:
+                    cached_tools = [dict(t) for t in anthropic_tools]
+                    cached_tools[-1]["cache_control"] = {"type": "ephemeral"}
+                    payload["tools"] = cached_tools
+                else:
+                    payload["tools"] = anthropic_tools
 
             data = await self._post_json(
                 "/messages",
@@ -581,6 +599,8 @@ class EnterpriseGatewayBackend:
             usage = data.get("usage") or {}
             total_in += int(usage.get("input_tokens", 0))
             total_out += int(usage.get("output_tokens", 0))
+            total_cache_read += int(usage.get("cache_read_input_tokens", 0))
+            total_cache_create += int(usage.get("cache_creation_input_tokens", 0))
 
             if stop_reason in ("max_tokens", "model_context_window_exceeded", "refusal"):
                 raise RuntimeError(
@@ -630,6 +650,8 @@ class EnterpriseGatewayBackend:
             duration_ms=(time.perf_counter() - started) * 1000.0,
             tool_trace=tool_trace,
             stop_reason=stop_reason if "stop_reason" in locals() else "",
+            cache_read_input_tokens=total_cache_read,
+            cache_creation_input_tokens=total_cache_create,
         )
 
     async def _run_openai_gateway(

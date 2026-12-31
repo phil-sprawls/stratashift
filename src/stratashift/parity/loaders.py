@@ -11,8 +11,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-# SAS numeric special missing tokens: '.', '._', '.A' through '.Z'
-_SAS_MISSING_RE = re.compile(r"^\.(?:_|[A-Za-z])?$")
+# SAS plain missing '.' vs special missing tokens: '._', '.A' through '.Z'
+_SAS_SPECIAL_MISSING_RE = re.compile(r"^\.(?:_|[A-Za-z])$")
+_SAS_MISSING_TOKEN_PREFIX = "<SAS_MISSING:"
 # Leading-zero identifier strings (ZIP codes like "02139", NDCs, padded account IDs)
 _LEADING_ZERO_ID_RE = re.compile(r"^[+-]?0\d+$")
 # High-precision 16+ digit integer IDs that lose precision in IEEE-754 float64 (> 2^53)
@@ -134,19 +135,31 @@ class TabularDataset:
     column_formats: dict[str, str] = field(default_factory=dict)
 
 
-def is_sas_missing(value: Any, *, treat_sas_missing_as_null: bool = True) -> bool:
+def is_sas_special_missing_token(value: Any) -> bool:
+    """Return True if `value` is a canonicalized distinct SAS special missing token (`<SAS_MISSING:.A>`)."""
+    return isinstance(value, str) and value.startswith(_SAS_MISSING_TOKEN_PREFIX) and value.endswith(">")
+
+
+def is_sas_missing(
+    value: Any,
+    *,
+    treat_sas_missing_as_null: bool = True,
+    preserve_special_missings: bool = True,
+) -> bool:
     if value is None:
         return True
     if isinstance(value, float) and math.isnan(value):
         return True
     if isinstance(value, str):
-        s = value.strip()
-        if s == "":
+        # Trim trailing (right-side) whitespace ONLY — never strip leading spaces from non-empty strings
+        r = value.rstrip()
+        if r == "":
             return True
-        if treat_sas_missing_as_null and (
-            _SAS_MISSING_RE.match(s) or s.lower() in ("null", "none", "nan")
-        ):
-            return True
+        if treat_sas_missing_as_null:
+            if r == ".":
+                return True
+            if not preserve_special_missings and _SAS_SPECIAL_MISSING_RE.match(r):
+                return True
     return False
 
 
@@ -155,11 +168,19 @@ def normalize_cell(
     *,
     trim_trailing_whitespace: bool = True,
     treat_sas_missing_as_null: bool = True,
+    preserve_special_missings: bool = True,
 ) -> Any:
-    if is_sas_missing(value, treat_sas_missing_as_null=treat_sas_missing_as_null):
+    if is_sas_missing(
+        value,
+        treat_sas_missing_as_null=treat_sas_missing_as_null,
+        preserve_special_missings=preserve_special_missings,
+    ):
         return None
     if isinstance(value, str):
-        return value.rstrip() if trim_trailing_whitespace else value
+        r = value.rstrip() if trim_trailing_whitespace else value
+        if treat_sas_missing_as_null and preserve_special_missings and _SAS_SPECIAL_MISSING_RE.match(r):
+            return f"{_SAS_MISSING_TOKEN_PREFIX}{r.upper()}>"
+        return r
     return value
 
 

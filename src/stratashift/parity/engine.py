@@ -31,6 +31,7 @@ from stratashift.parity.loaders import (
     TabularDataset,
     is_sas_date_format,
     is_sas_datetime_format,
+    is_sas_special_missing_token,
     normalize_cell,
     normalize_sas_date_to_days,
     normalize_sas_datetime_to_seconds,
@@ -50,7 +51,7 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2})?")
 
 
 def _infer_column_type(values: list[Any]) -> str:
-    non_null = [v for v in values if v is not None]
+    non_null = [v for v in values if v is not None and not is_sas_special_missing_token(v)]
     if not non_null:
         return "null"
     if all(try_parse_float(v) is not None for v in non_null):
@@ -77,11 +78,11 @@ def _quantize_fixed_decimal(val: float, decimals: int) -> str:
 
 
 def _effective_fixed_decimals(cfg: ParityConfig) -> int | None:
+    if cfg.comparison_mode == "tolerance":
+        return None
     if cfg.fixed_decimal_places is not None:
         return cfg.fixed_decimal_places
-    if cfg.comparison_mode == "fixed_decimals":
-        return 2
-    return None
+    return 6
 
 
 def _numbers_match(a: float, b: float, cfg: ParityConfig) -> bool:
@@ -139,11 +140,11 @@ class ParityEngine:
         )
         from stratashift.parity.loaders import load_dataset
 
+        # Keep keyless & fixed_decimals comparisons on DuckDB (fast for millions of rows!);
+        # only route to Python when SAS date/datetime metadata normalization is required.
         needs_python_features = bool(
             self.config.sas_date_columns
             or self.config.sas_datetime_columns
-            or _effective_fixed_decimals(self.config) is not None
-            or not key_columns
         )
         use_duckdb = (
             self.config.engine in ("auto", "duckdb")
@@ -203,6 +204,7 @@ class ParityEngine:
                     row.get(orig_col),
                     trim_trailing_whitespace=cfg.trim_trailing_whitespace,
                     treat_sas_missing_as_null=cfg.treat_sas_missing_as_null,
+                    preserve_special_missings=cfg.preserve_special_missings,
                 )
                 if val is not None:
                     if norm_col in date_set:

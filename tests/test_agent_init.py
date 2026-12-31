@@ -197,7 +197,7 @@ def test_cli_init_agent_and_mcp_tool(tmp_path: Path) -> None:
     # Verify MCP registration & tool execution
     tool_names = {t["name"] for t in MCP_TOOLS}
     assert "stratashift_init_agent" in tool_names
-    assert len(MCP_TOOLS) == 19
+    assert len(MCP_TOOLS) == 20
 
     mcp_ws = tmp_path / "mcp_ws"
     srv = StrataShiftMCPServer()

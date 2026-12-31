@@ -31,6 +31,7 @@ from stratashift.governance import (
     generate_uat_pack,
     load_ownership_overlay,
     load_runtime_telemetry,
+    prescreen_estate,
 )
 from stratashift.models import ComplianceFramework, EnvironmentProfile, OrchestrationMode
 from stratashift.notebook import SelfServiceSession, parse_user_table_mapping
@@ -403,6 +404,23 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["target_dir"],
         },
     },
+    {
+        "name": "stratashift_prescreen",
+        "description": (
+            "Static pre-screen readiness classifier: predicts SAS validation blockers (MISSING_LIBRARY, DB_WRITE, "
+            "EXTERNAL_LOGIN, HARDCODED_PERIOD, REPORT_ONLY, MISSING_INCLUDE), extracts period PARAMS, and emits "
+            "ODS OUTPUT capture plans before spending a single SAS run."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_dir": {"type": "string", "description": "Directory containing legacy SAS scripts."},
+                "project_name": {"type": "string", "default": "enterprise-migration"},
+                "known_librefs": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["source_dir"],
+        },
+    },
 ]
 
 
@@ -746,6 +764,18 @@ class StrataShiftMCPServer:
                 dry_run=bool(arguments.get("dry_run", True)),
             )
             return init_res.model_dump(mode="json")
+
+        if name == "stratashift_prescreen":
+            src_dir = Path(arguments["source_dir"])
+            ps_units = registry.get_source("sas").discover(src_dir)
+            known_libs = {str(x).lower() for x in (arguments.get("known_librefs") or [])} or None
+            ps_report = prescreen_estate(
+                ps_units,
+                project_name=str(arguments.get("project_name", "enterprise-migration")),
+                workspace_root=src_dir,
+                known_librefs=known_libs,
+            )
+            return ps_report.model_dump(mode="json")
 
         raise ValueError(f"Unknown MCP tool: {name}")
 
